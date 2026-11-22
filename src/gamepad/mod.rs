@@ -210,7 +210,7 @@ impl Module for GamepadModule {
         world.component::<Gamepads>().add_trait::<Singleton>();
         world.set(Gamepads::new().expect("Failed to initialize gilrs"));
 
-        world.system::<&Gamepads>()
+        world.system_named::<&Gamepads>("Poll gamepads")
             .kind(crate::Update)
             .each(Gamepads::poll_events);
     }

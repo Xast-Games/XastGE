@@ -11,6 +11,7 @@ pub mod error;
 pub mod utils;
 #[cfg(feature = "plugin")]
 pub mod plugin;
+pub mod light;
 pub mod math;
 pub mod mesh;
 pub mod time;
@@ -18,7 +19,9 @@ pub mod time;
 pub mod gamepad;
 #[cfg(feature = "scene")]
 pub mod scene;
+pub mod task;
 pub mod terrain;
+pub mod world;
 
 use flecs_ecs::macros::Component;
 
@@ -27,6 +30,9 @@ pub struct Setup;
 
 #[derive(Component)]
 pub struct Update;
+
+#[derive(Component)]
+pub struct RenderShadows;
 
 #[derive(Component)]
 pub struct Render;

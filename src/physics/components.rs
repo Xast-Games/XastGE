@@ -11,12 +11,12 @@ pub struct Collider {
     pub(crate) handle: ColliderHandle,
 }
 
-#[derive(Component, Clone)]
+#[derive(Component, Debug, Clone, PartialEq)]
 pub struct ColliderDescriptor {
     pub kind: ColliderKind,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ColliderKind {
     Ball {
         radius: f32,
@@ -44,13 +44,13 @@ pub enum ColliderMeshType {
     Concave
 }
 
-#[derive(Component, Clone)]
+#[derive(Component, Debug, Clone, PartialEq)]
 pub struct RigidBodyDescriptor {
     pub kind: RigidBodyKind,
 }
 
 #[repr(C)]
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RigidBodyKind {
     Static,
     Dynamic,

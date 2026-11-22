@@ -4,6 +4,10 @@ use flecs_ecs::prelude::*;
 use glam::Vec3;
 use serde::Deserialize;
 
+#[cfg(feature = "physics")]
+use crate::physics::components::{ColliderDescriptor, ColliderKind, RigidBodyDescriptor, RigidBodyKind};
+use crate::light::{Cone, LightSource, Sunlight};
+
 use super::{
     archetypes::Archetypes,
     terrain,
@@ -39,54 +43,21 @@ pub struct KebabNodeInfo {
     pub name: Option<String>,
 }
 
+impl KebabNodeInfo {
+    pub fn label(&self) -> String {
+        self.name.clone().or_else(|| self.id.clone()).unwrap_or_else(|| "<unnamed>".to_owned())
+    }
+}
+
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct ModelRef {
     pub path: PathBuf,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct BoxCollider {
-    #[serde(deserialize_with = "vec3")]
-    pub size: Vec3,
-}
-
-#[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct SphereCollider {
-    pub radius: f32,
-}
-
-#[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct Trigger {
     #[serde(deserialize_with = "vec3")]
     pub size: Vec3,
-}
-
-#[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct PointLight {
-    #[serde(deserialize_with = "color")]
-    pub color: Vec3,
-    pub intensity: f32,
-    pub range: f32,
-    pub shadows: bool,
-}
-
-#[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct DirLight {
-    #[serde(deserialize_with = "color")]
-    pub color: Vec3,
-    pub intensity: f32,
-    pub shadows: bool,
-}
-
-#[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct SpotLight {
-    #[serde(deserialize_with = "color")]
-    pub color: Vec3,
-    pub intensity: f32,
-    pub range: f32,
-    pub inner_angle: f32,
-    pub outer_angle: f32,
-    pub shadows: bool,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -108,16 +79,108 @@ pub(crate) fn register(archetypes: &mut Archetypes) {
             entity.set(ModelRef { path: context.path(&model.path) });
             Ok(())
         })
-        .component::<BoxCollider>(COLLIDER_BOX)
-        .component::<SphereCollider>(COLLIDER_SPHERE)
+        .handler(POINT_LIGHT, |_, entity, instance| {
+            let light = instance.params::<PointParams>()?;
+            entity.set(LightSource {
+                color:     light.color,
+                intensity: light.intensity,
+                range:     light.range,
+                cone:      None,
+            });
+            Ok(())
+        })
+        .handler(SPOT_LIGHT, |_, entity, instance| {
+            let light = instance.params::<SpotParams>()?;
+            entity.set(LightSource {
+                color:     light.color,
+                intensity: light.intensity,
+                range:     light.range,
+                cone:      Some(Cone { inner_degrees: light.inner_angle, outer_degrees: light.outer_angle }),
+            });
+            Ok(())
+        })
+        .handler(DIR_LIGHT, |_, entity, instance| {
+            let light = instance.params::<SunParams>()?;
+            entity.set(Sunlight {
+                color:    light.color,
+                strength: light.intensity,
+                shadows:  light.shadows,
+            });
+            Ok(())
+        })
         .component::<Trigger>(TRIGGER)
-        .component::<PointLight>(POINT_LIGHT)
-        .component::<DirLight>(DIR_LIGHT)
-        .component::<SpotLight>(SPOT_LIGHT)
         .component::<PlayerStart>(PLAYER_START)
         .ignore(NO_VOLUME)
         .ignore(SNAP_DISTANCE);
 
+    colliders(archetypes);
     terrain::register(archetypes);
     world::register(archetypes);
+}
+
+#[derive(Deserialize)]
+struct PointParams {
+    #[serde(deserialize_with = "color")]
+    color: Vec3,
+    intensity: f32,
+    range: f32,
+}
+
+#[derive(Deserialize)]
+struct SpotParams {
+    #[serde(deserialize_with = "color")]
+    color: Vec3,
+    intensity: f32,
+    range: f32,
+    inner_angle: f32,
+    outer_angle: f32,
+}
+
+#[derive(Deserialize)]
+struct SunParams {
+    #[serde(deserialize_with = "color")]
+    color: Vec3,
+    intensity: f32,
+    shadows: bool,
+}
+
+#[cfg(feature = "physics")]
+#[derive(Deserialize)]
+struct BoxParams {
+    #[serde(deserialize_with = "vec3")]
+    size: Vec3,
+}
+
+#[cfg(feature = "physics")]
+#[derive(Deserialize)]
+struct SphereParams {
+    radius: f32,
+}
+
+#[cfg(feature = "physics")]
+fn colliders(archetypes: &mut Archetypes) {
+    let fixed = || RigidBodyDescriptor { kind: RigidBodyKind::Static };
+
+    archetypes
+        .handler(COLLIDER_BOX, move |context, entity, instance| {
+            let half = instance.params::<BoxParams>()?.size * context.global.scale() * 0.5;
+            entity
+                .set(ColliderDescriptor { kind: ColliderKind::Cuboid { width: half.x, height: half.y, depth: half.z } })
+                .set(fixed());
+            Ok(())
+        })
+        .handler(COLLIDER_SPHERE, move |context, entity, instance| {
+            let radius = instance.params::<SphereParams>()?.radius * context.global.scale();
+            entity
+                .set(ColliderDescriptor { kind: ColliderKind::Ball { radius } })
+                .set(fixed());
+            Ok(())
+        });
+}
+
+#[cfg(not(feature = "physics"))]
+fn colliders(archetypes: &mut Archetypes) {
+    archetypes
+        .ignore(COLLIDER_BOX)
+        .ignore(COLLIDER_SPHERE);
 }

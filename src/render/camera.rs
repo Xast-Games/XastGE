@@ -9,8 +9,11 @@ use crate::{
         shader_resource::{ShaderResource, ShaderResourceLayout},
         types::*,
     },
-    math::Transform, 
+    math::GlobalTransform,
 };
+
+#[cfg(feature = "app")]
+pub use module::CameraModule;
 
 #[derive(Component)]
 pub struct CameraBuffer {
@@ -75,9 +78,10 @@ impl Default for Camera {
 }
 
 impl Camera {
-    pub fn view_matrix(transform: &Transform) -> Mat4 {
-        Mat4::from_quat(transform.rotation.conjugate())
-            * Mat4::from_translation(-transform.translation)
+    pub fn view_matrix(transform: &GlobalTransform) -> Mat4 {
+        let (_, rotation, translation) = transform.matrix().to_scale_rotation_translation();
+        Mat4::from_quat(rotation.conjugate())
+            * Mat4::from_translation(-translation)
     }
 }
 
@@ -194,14 +198,14 @@ impl OrthographicCamera {
 pub fn build_perspective_uniform(
     camera: &Camera,
     projection: &PerspectiveCamera,
-    transform: &Transform,
+    transform: &GlobalTransform,
 ) -> CameraUniform {
     let view = Camera::view_matrix(transform);
     let proj = projection.projection_matrix(camera.near, camera.far);
     let view_proj = proj * view;
 
     CameraUniform {
-        position: transform.translation,
+        position: transform.translation(),
         view_proj,
         _padding: 0,
     }
@@ -210,14 +214,14 @@ pub fn build_perspective_uniform(
 pub fn build_orthographic_uniform(
     camera: &Camera,
     projection: &OrthographicCamera,
-    transform: &Transform,
+    transform: &GlobalTransform,
 ) -> CameraUniform {
     let view = Camera::view_matrix(transform);
     let proj = projection.projection_matrix(camera.near, camera.far);
     let view_proj = proj * view;
 
     CameraUniform {
-        position: transform.translation,
+        position: transform.translation(),
         view_proj,
         _padding: 0,
     }
@@ -237,6 +241,76 @@ impl Default for CameraUniform {
             position: Vec3::ZERO,
             view_proj: Mat4::IDENTITY,
             _padding: 0,
+        }
+    }
+}
+
+#[cfg(feature = "app")]
+mod module {
+    use flecs_ecs::prelude::*;
+
+    use crate::{
+        Render, Update,
+        app::{RenderSlot, window::WindowSize},
+        math::{GlobalTransform, TransformModule},
+        render::registry::{RenderRegistry, RenderRegistryModule},
+    };
+
+    use super::*;
+
+    #[derive(Component)]
+    pub struct CameraModule;
+
+    impl Module for CameraModule {
+        fn module(world: &World) {
+            world.import::<TransformModule>();
+            world.import::<RenderRegistryModule>();
+
+            let orthographic = world.query::<&mut OrthographicCamera>()
+                .with(Camera::id())
+                .build();
+            let perspective = world.query::<&mut PerspectiveCamera>()
+                .with(Camera::id())
+                .build();
+
+            world.system_named::<&WindowSize>("Fit cameras to window")
+                .kind(Update)
+                .each(move |size| {
+                    if !size.is_changed() {
+                        return;
+                    }
+                    orthographic.each(|camera| camera.resize_viewport(size.width(), size.height()));
+                    perspective.each(|camera| camera.set_aspect(size.width() / size.height()));
+                });
+
+            let orthographic = world.query::<(&Camera, &OrthographicCamera, &GlobalTransform, &CameraBuffer)>().build();
+            let perspective = world.query::<(&Camera, &PerspectiveCamera, &GlobalTransform, &CameraBuffer)>().build();
+
+            world.system_named::<(
+                &RenderSlot,
+                &RenderRegistry,
+            )>("Upload camera buffers")
+                .kind(Render)
+                .each(move |(slot, registry)| {
+                    let device = slot.device();
+                    orthographic.each(|(camera, projection, transform, buffer)| {
+                        write(device, registry, buffer, &build_orthographic_uniform(camera, projection, transform));
+                    });
+                    perspective.each(|(camera, projection, transform, buffer)| {
+                        write(device, registry, buffer, &build_perspective_uniform(camera, projection, transform));
+                    });
+                });
+        }
+    }
+
+    fn write(device: &RenderDevice, registry: &RenderRegistry, buffer: &CameraBuffer, uniform: &CameraUniform) {
+        match registry.get_buffer(buffer.handle()) {
+            Some(storage) => {
+                if let Err(e) = storage.fill_exact(device, 0, std::slice::from_ref(uniform)) {
+                    log::error!("Cannot update camera buffer: {e}");
+                }
+            }
+            None => log::error!("Camera buffer not found in registry"),
         }
     }
 }

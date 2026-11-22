@@ -1,8 +1,10 @@
 use glam::{Vec2, Vec3};
 
+use crate::math::local_xz;
+
 use super::{
+    anchor::{Anchor, Footprint},
     source::{HeightSource, LandscapeSettings, LandscapeSource},
-    world::{Anchor, Footprint, local_point},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -180,7 +182,7 @@ impl AuthoredSource {
         self.flats
             .iter()
             .map(|f| {
-                let d = f.footprint.distance(local_point(f.origin, f.yaw_degrees, p));
+                let d = f.footprint.distance(local_xz(f.origin, f.yaw_degrees, p));
                 (1.0 - smoothstep(d / f.falloff.max(1e-3)), f.origin.y)
             })
             .filter(|(w, _)| *w > 0.0)

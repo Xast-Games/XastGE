@@ -185,7 +185,10 @@ pub(crate) fn register(world: &World) {
     world.component::<UiOverlay>().add_trait::<flecs::Singleton>();
     world.set(UiOverlay::default());
 
-    world.system::<(&mut UiRenderer, &RenderSlot)>()
+    world.system_named::<(
+        &mut UiRenderer,
+        &RenderSlot,
+    )>("Create UI renderer")
         .kind(Setup)
         .each(|(renderer, slot)| {
             renderer.state = Some(RendererState::new(slot.device()));
@@ -193,7 +196,12 @@ pub(crate) fn register(world: &World) {
 
     let trees = world.query::<&UiTree>().build();
 
-    world.system::<(&mut UiRenderer, &mut RenderSlot, &RenderRegistry, &UiOverlay)>()
+    world.system_named::<(
+        &mut UiRenderer,
+        &mut RenderSlot,
+        &RenderRegistry,
+        &UiOverlay,
+    )>("Draw UI")
         .kind(RenderOverlay)
         .each(move |(renderer, slot, registry, overlay)| {
             let Some(state) = renderer.state.as_mut() else {

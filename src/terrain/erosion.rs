@@ -1,14 +1,7 @@
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU32, AtomicU64, Ordering},
-    },
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 
 use glam::Vec2;
 use noise::{Fbm, Perlin};
-use parking_lot::Mutex;
 use rayon::prelude::*;
 
 use super::source::{HeightSource, NoiseSource, SurfaceHints};
@@ -135,7 +128,14 @@ impl Default for ErosionSettings {
 }
 
 struct Brush {
-    offsets: Vec<(isize, isize, f32)>,
+    offsets: Vec<BrushCell>,
+}
+
+#[derive(Clone, Copy)]
+struct BrushCell {
+    dx: isize,
+    dy: isize,
+    weight: f32,
 }
 
 impl Brush {
@@ -146,13 +146,13 @@ impl Brush {
             for dx in -r..=r {
                 let d = ((dx * dx + dy * dy) as f32).sqrt();
                 if d <= r as f32 {
-                    offsets.push((dx, dy, r as f32 - d + 1e-3));
+                    offsets.push(BrushCell { dx, dy, weight: r as f32 - d + 1e-3 });
                 }
             }
         }
-        let total: f32 = offsets.iter().map(|o| o.2).sum();
-        for o in &mut offsets {
-            o.2 /= total;
+        let total: f32 = offsets.iter().map(|cell| cell.weight).sum();
+        for cell in &mut offsets {
+            cell.weight /= total;
         }
         Brush { offsets }
     }
@@ -246,7 +246,7 @@ pub fn erode_hydraulic(
                 map[i + size + 1] += amount * u * v;
             } else {
                 let amount = ((capacity - sediment) * settings.erode_speed).min(-dh);
-                for &(dx, dy, w) in &brush.offsets {
+                for &BrushCell { dx, dy, weight: w } in &brush.offsets {
                     let (x, y) = (cx as isize + dx, cy as isize + dy);
                     if x < 0 || y < 0 || x >= size as isize || y >= size as isize {
                         continue;
@@ -395,88 +395,5 @@ impl HeightSource for ErodedSource {
             moisture: self.base.sample_layer(&self.base.moisture, x, z),
             sediment: self.base.sample_layer(&self.base.sediment, x, z),
         }
-    }
-}
-
-pub struct BaseJob {
-    generation: Arc<AtomicU64>,
-    progress: Arc<AtomicU32>,
-    result: Arc<Mutex<Option<(u64, Arc<BaseMap>)>>>,
-    current: u64,
-    started: Option<Instant>,
-    finished: Option<Duration>,
-}
-
-impl Default for BaseJob {
-    fn default() -> Self {
-        BaseJob {
-            generation: Arc::new(AtomicU64::new(0)),
-            progress: Arc::new(AtomicU32::new(0)),
-            result: Arc::new(Mutex::new(None)),
-            current: 0,
-            started: None,
-            finished: None,
-        }
-    }
-}
-
-impl BaseJob {
-    pub fn start(
-        &mut self,
-        region: BaseRegion,
-        source: Arc<dyn HeightSource>,
-        settings: ErosionSettings,
-        seed: u64,
-    ) {
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.current = generation;
-        self.started = Some(Instant::now());
-        self.finished = None;
-        self.progress.store(0, Ordering::Relaxed);
-
-        let current = self.generation.clone();
-        let progress = self.progress.clone();
-        let result = self.result.clone();
-
-        std::thread::spawn(move || {
-            let keep_going = |fraction: f32| {
-                progress.store((fraction * 1000.0) as u32, Ordering::Relaxed);
-                current.load(Ordering::Relaxed) == generation
-            };
-
-            if let Some(base) = build_base(region, source.as_ref(), &settings, seed, keep_going)
-                && current.load(Ordering::Relaxed) == generation
-            {
-                progress.store(1000, Ordering::Relaxed);
-                *result.lock() = Some((generation, Arc::new(base)));
-            }
-        });
-    }
-
-    pub fn poll(&mut self) -> Option<Arc<BaseMap>> {
-        let mut slot = self.result.lock();
-        match slot.take() {
-            Some((generation, base)) if generation == self.current => {
-                self.finished = self.started.map(|s| s.elapsed());
-                Some(base)
-            }
-            _ => None,
-        }
-    }
-
-    pub fn is_busy(&self) -> bool {
-        self.started.is_some() && self.finished.is_none()
-    }
-
-    pub fn progress(&self) -> f32 {
-        self.progress.load(Ordering::Relaxed) as f32 / 1000.0
-    }
-
-    pub fn since_start(&self) -> Option<Duration> {
-        self.started.map(|s| s.elapsed())
-    }
-
-    pub fn elapsed(&self) -> Option<Duration> {
-        self.finished.or_else(|| self.since_start())
     }
 }

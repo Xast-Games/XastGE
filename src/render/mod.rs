@@ -1,10 +1,9 @@
 use bytemuck::Pod;
 use flecs_ecs::macros::Component;
-use glam::{IVec2, Quat, UVec2, Vec3};
+use glam::{IVec2, UVec2};
 use glfw::Window;
-use serde::{Deserialize, Serialize};
 
-use crate::{error::GameError, render::{buffer::{BufferHandle, BufferStorage}, draw_context::DrawContext, error::RenderError, pipeline::{Pipeline}, shader_resource::{ShaderResource}, registry::RenderRegistry, texture::{Texture, TextureDescriptor}}};
+use crate::{error::GameError, render::{buffer::{BufferHandle, BufferStorage}, draw_context::DrawContext, error::RenderError, pipeline::{Pipeline}, shader_resource::{ShaderResource}, texture::{Texture, TextureDescriptor}}};
 
 pub mod error;
 pub mod buffer;
@@ -17,11 +16,8 @@ pub mod draw_context;
 pub mod shader_resource;
 pub use crate::mesh;
 pub mod camera;
-pub mod animation;
-pub mod lit;
+pub mod lighting;
 pub mod model;
-#[cfg(feature = "app")]
-pub mod terrain_render;
 
 pub mod types {
     pub use wgpu::{
@@ -56,6 +52,20 @@ pub mod types {
 pub use wgpu::include_wgsl;
 
 use types::*;
+
+#[cfg(feature = "app")]
+#[derive(Component)]
+pub struct RenderModule;
+
+#[cfg(feature = "app")]
+impl flecs_ecs::addons::Module for RenderModule {
+    fn module(world: &flecs_ecs::core::World) {
+        world.import::<crate::math::TransformModule>();
+        world.import::<registry::RenderRegistryModule>();
+        world.import::<camera::CameraModule>();
+        world.import::<lighting::LightingModule>();
+    }
+}
 
 pub struct RenderDevice {
     surface: wgpu::Surface<'static>,
@@ -228,20 +238,12 @@ impl RenderSurface for Canvas {
 
 /// Trait for drawable objects.
 pub trait Drawable {
-    /// Updates the drawable object's render_device data
-    fn update(&mut self, render_device: &mut RenderDevice, registry: &mut RenderRegistry);
-
     /// Retrieves the ID of the vertex buffer used by the drawable.
     fn vertex_buffer(&self) -> BufferHandle;
 
     fn index_buffer(&self) -> Option<BufferHandle>;
 
     fn indices(&self) -> u32;
-}
-
-pub fn updated<T: Drawable>(mut drawable: T, render_device: &mut RenderDevice, registry: &mut RenderRegistry) -> T {
-    drawable.update(render_device, registry);
-    drawable
 }
 
 /// Trait used to convert Rust data structures to GPU-friendly ones.
@@ -259,27 +261,4 @@ impl<I: Pod> InstanceData for I {
     fn uniform_data(&self) -> Self::UniformData {
         *self
     }
-}
-
-/// Enumeration of different types of transformations.
-#[derive(Clone, Copy, Default, Debug, Hash, PartialEq, Serialize, Deserialize)]
-pub enum TransformationType {
-    /// First person transformation. Calculation performed is ROTATION_MATRIX * TRANSLATION_MATRIX
-    #[default]
-    FirstPerson,
-    /// Look-at transformation. Calculation performed is TRANSLATION_MATRIX * ROTATION_MATRIX
-    LookAt,
-}
-
-
-/// Common transformation trait for regular and rt-transforms. Used in voxel model
-/// loading and chunks creation
-pub trait Transformation {
-    /// Create new transform from default transformation parameters.
-    fn from_transform(
-        transformation_type: TransformationType,
-        translation: Vec3, 
-        rotation: Quat, 
-        pivot: Vec3,
-    ) -> Self;
 }

@@ -19,39 +19,21 @@ impl DrawContext {
         depth_texture: &'a Texture,
         ops: Operations<Color>,
     ) -> RenderPass<'a> {
-        let pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Render pass"),
-            color_attachments: &canvases
-                .iter()
-                .map(|canvas| {
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: canvas.view(),
-                        resolve_target: None,
-                        ops,
-                        depth_slice: None,
-                    })
-                })
-                .collect::<Vec<_>>(),
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth_texture.view(),
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-        });
-
-        RenderPass { pass }
+        self.begin(canvases, depth_texture, ops, wgpu::LoadOp::Load)
     }
 
     pub fn clear(&mut self, surface: &dyn RenderSurface, depth_texture: &Texture, color: Color) {
-        let _ = self.render_pass(&[surface], depth_texture, Operations {
-            load: wgpu::LoadOp::Clear(color),
+        let _ = self.begin(&[surface], depth_texture, Operations {
+            load:  wgpu::LoadOp::Clear(color),
             store: wgpu::StoreOp::Store,
-        });
+        }, wgpu::LoadOp::Clear(1.0));
+    }
+
+    pub fn clear_depth(&mut self, depth_texture: &Texture) {
+        let _ = self.begin(&[], depth_texture, Operations {
+            load:  wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        }, wgpu::LoadOp::Clear(1.0));
     }
 
     /// Begins a new compute pass with the specified canvas and depth texture
@@ -116,5 +98,40 @@ impl DrawContext {
     pub fn apply(self, canvas: Canvas, render_device: &RenderDevice) {        
         render_device.queue.submit(std::iter::once(self.encoder.finish()));
         canvas.texture.present();
+    }
+
+    fn begin<'a>(
+        &'a mut self,
+        canvases: &'a [&'a dyn RenderSurface],
+        depth_texture: &'a Texture,
+        ops: Operations<Color>,
+        depth_load: wgpu::LoadOp<f32>,
+    ) -> RenderPass<'a> {
+        let pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Render pass"),
+            color_attachments: &canvases
+                .iter()
+                .map(|canvas| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: canvas.view(),
+                        resolve_target: None,
+                        ops,
+                        depth_slice: None,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_texture.view(),
+                depth_ops: Some(wgpu::Operations {
+                    load: depth_load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+
+        RenderPass { pass }
     }
 }

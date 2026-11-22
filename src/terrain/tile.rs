@@ -1,5 +1,5 @@
 use flecs_ecs::macros::Component;
-use glam::{Quat, Vec2, Vec3};
+use glam::{Vec2, Vec3};
 use noise::{NoiseFn, Perlin};
 use rayon::prelude::*;
 
@@ -45,14 +45,6 @@ pub enum Edge {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlacedObject {
-    pub kind: u32,
-    pub position: Vec3,
-    pub rotation: Quat,
-    pub scale: f32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeightBounds {
     pub min: f32,
     pub max: f32,
@@ -66,9 +58,7 @@ pub struct TileData {
     pub normals: Box<[Vec3]>,
     pub splat: Box<[[u8; 4]]>,
     pub hints: Box<[[u8; 2]]>,
-    pub holes: Option<Box<[u8]>>,
     pub height_bounds: HeightBounds,
-    pub objects: Vec<PlacedObject>,
 }
 
 impl TileData {
@@ -154,9 +144,7 @@ impl TileData {
             normals: normals.into_boxed_slice(),
             splat: splat.into_boxed_slice(),
             hints: hints.into_boxed_slice(),
-            holes: None,
             height_bounds: HeightBounds { min: config.height_min, max: config.height_min },
-            objects: Vec::new(),
         };
         tile.height_bounds = tile.compute_bounds(config);
         tile

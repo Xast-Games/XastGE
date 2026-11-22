@@ -219,13 +219,3 @@ impl Color {
         Color(self.0 + (other.0 - self.0) * t)
     }
 }
-
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Default, Component)]
-pub struct Translation(pub Vec3);
-
-impl Translation {
-    pub fn lerp(self, other: Translation, t: f32) -> Vec3 {
-        self.0 + (other.0 - self.0) * t
-    }
-}

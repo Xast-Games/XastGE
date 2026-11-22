@@ -1,11 +1,11 @@
+mod math;
 mod mesh;
+mod task;
+mod world;
 
 #[cfg(feature = "render")]
 mod render {
-    mod lit;
-    mod model;
-    #[cfg(feature = "app")]
-    mod terrain_render;
+    mod lighting;
     mod texture;
 }
 
@@ -15,14 +15,13 @@ mod scene {
 }
 
 mod terrain {
+    mod anchor;
     mod config;
     mod erosion;
-    mod jobs;
     mod mesh;
     mod road;
     mod shape;
     mod source;
     mod splat;
     mod tile;
-    mod world;
 }

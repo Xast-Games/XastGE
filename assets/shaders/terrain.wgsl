@@ -3,11 +3,9 @@ struct Palette {
     soil: vec4<f32>,
     rocky: vec4<f32>,
     cliff: vec4<f32>,
-    sky: vec4<f32>,
     sharpness: f32,
     macro_strength: f32,
     macro_wavelength: f32,
-    fog_density: f32,
     texture_scale: f32,
     border_noise: f32,
     height_blend: f32,
@@ -16,12 +14,29 @@ struct Palette {
     specular: f32,
     stochastic: f32,
     moisture_strength: f32,
+    padding: f32,
 }
 
 struct Light {
     view_proj: mat4x4<f32>,
     sun: vec4<f32>,
     params: vec4<f32>,
+    color: vec4<f32>,
+}
+
+struct PointLight {
+    position: vec4<f32>,
+    color: vec4<f32>,
+    direction: vec4<f32>,
+    cone: vec4<f32>,
+}
+
+struct Lights {
+    sky: vec4<f32>,
+    ground: vec4<f32>,
+    fog: vec4<f32>,
+    count: vec4<u32>,
+    items: array<PointLight, 32>,
 }
 
 struct CameraUniform {
@@ -36,6 +51,7 @@ struct CameraUniform {
 @group(0) @binding(4) var normal_sampler: sampler;
 @group(1) @binding(0) var<uniform> cam_uniform: CameraUniform;
 @group(2) @binding(0) var<uniform> light: Light;
+@group(2) @binding(1) var<uniform> lights: Lights;
 @group(3) @binding(0) var shadow_map: texture_depth_2d;
 
 var<push_constant> transform: mat4x4<f32>;
@@ -345,7 +361,7 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     albedo = mix(albedo, albedo * vec3<f32>(1.1, 1.0, 0.86), sediment);
 
     let sun_dir = normalize(light.sun.xyz);
-    let sun_color = vec3<f32>(1.0, 0.95, 0.85) * light.sun.w;
+    let sun_color = light.color.rgb * light.sun.w;
     let n_dot_l = max(dot(normal, sun_dir), 0.0);
     let shadow = shadow_factor(world, n);
 
@@ -356,13 +372,12 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(half_dir, view_dir), 0.0), 5.0);
     let specular = pow(max(dot(normal, half_dir), 0.0), shininess) * (shininess + 8.0) / 25.13 * fresnel * palette.specular;
 
-    let ground = vec3<f32>(0.25, 0.22, 0.18);
-    let ambient = mix(ground, palette.sky.rgb, normal.y * 0.5 + 0.5) * 0.4 * occlusion;
+    let ambient = mix(lights.ground.rgb, lights.sky.rgb, normal.y * 0.5 + 0.5) * lights.sky.w * occlusion;
     let direct = sun_color * n_dot_l * shadow * mix(1.0, occlusion, 0.5);
     var color = albedo * (direct * 0.9 + ambient) + sun_color * specular * n_dot_l * shadow;
 
-    let fog = 1.0 - exp(-view_distance * palette.fog_density);
-    color = mix(color, palette.sky.rgb, clamp(fog, 0.0, 1.0));
+    let fog = 1.0 - exp(-view_distance * lights.fog.w);
+    color = mix(color, lights.fog.rgb, clamp(fog, 0.0, 1.0));
 
     return vec4<f32>(color, 1.0);
 }

@@ -3,7 +3,10 @@ use flecs_ecs::macros::Component;
 use glam::{Vec2, Vec3, Vec4};
 
 #[cfg(feature = "render")]
-use crate::{render::{Drawable, RenderDevice, buffer::BufferHandle, registry::RenderRegistry, types::*}};
+use std::{fmt, marker::PhantomData};
+
+#[cfg(feature = "render")]
+use crate::render::{Drawable, RenderDevice, buffer::BufferHandle, registry::RenderRegistry, types::*};
 
 #[derive(Pod, Zeroable, Clone, Copy, Debug)]
 #[repr(C)]
@@ -11,6 +14,15 @@ pub struct Vertex {
     pub position: Vec3,
     pub normal: Vec3,
     pub texcoord: Vec2,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct TerrainVertex {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub splat: [u8; 4],
+    pub hints: [u8; 4],
 }
 
 #[derive(Pod, Zeroable, Clone, Copy, Debug)]
@@ -83,6 +95,23 @@ mod gpu {
         }
     }
 
+    impl TerrainVertex {
+        const ATTRIBS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Unorm8x4,
+            3 => Unorm8x4,
+        ];
+
+        pub fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<TerrainVertex>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: Self::ATTRIBS,
+            }
+        }
+    }
+
     impl SkinnedVertex {
         const ATTRIBS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             0 => Float32x3,
@@ -109,36 +138,17 @@ pub use gpu::VertexTrait;
 pub struct Mesh<V: Send + Sync + 'static> {
     pub vertices: Vec<V>,
     pub indices: Vec<u32>,
-
-    #[cfg(feature = "render")]
-    pub vertex_buffer: Option<BufferHandle>,
-    #[cfg(feature = "render")]
-    pub index_buffer: Option<BufferHandle>,
 }
 
 impl<V: Send + Sync + 'static> Default for Mesh<V> {
     fn default() -> Self {
-        Mesh {
-            vertices: vec![],
-            indices: vec![],
-            #[cfg(feature = "render")]
-            vertex_buffer: None,
-            #[cfg(feature = "render")]
-            index_buffer: None,
-        }
+        Mesh { vertices: vec![], indices: vec![] }
     }
 }
 
 impl<V: Send + Sync + 'static> Mesh<V> {
     pub fn new(vertices: Vec<V>, indices: Vec<u32>) -> Mesh<V> {
-        Mesh {
-            vertices,
-            indices,
-            #[cfg(feature = "render")]
-            vertex_buffer: None,
-            #[cfg(feature = "render")]
-            index_buffer: None,
-        }
+        Mesh { vertices, indices }
     }
 }
 
@@ -285,74 +295,114 @@ impl Mesh<Vertex> {
             });
         }
 
-        Mesh {
-            vertices,
-            indices,
+        Mesh::new(vertices, indices)
+    }
+}
 
-            vertex_buffer: None,
+#[cfg(feature = "render")]
+#[derive(Component)]
+pub struct MeshHandle<V: Send + Sync + 'static> {
+    vertex_buffer: BufferHandle,
+    index_buffer: Option<BufferHandle>,
+    count: u32,
+    vertex: PhantomData<fn() -> V>,
+}
+
+#[cfg(feature = "render")]
+impl<V: Send + Sync + 'static> Clone for MeshHandle<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(feature = "render")]
+impl<V: Send + Sync + 'static> Copy for MeshHandle<V> {}
+
+#[cfg(feature = "render")]
+impl<V: Send + Sync + 'static> PartialEq for MeshHandle<V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.vertex_buffer == other.vertex_buffer && self.index_buffer == other.index_buffer && self.count == other.count
+    }
+}
+
+#[cfg(feature = "render")]
+impl<V: Send + Sync + 'static> fmt::Debug for MeshHandle<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MeshHandle")
+            .field("vertex_buffer", &self.vertex_buffer)
+            .field("index_buffer", &self.index_buffer)
+            .field("count", &self.count)
+            .finish()
+    }
+}
+
+#[cfg(feature = "render")]
+impl<V: Pod + Send + Sync + 'static> MeshHandle<V> {
+    pub fn upload(mesh: &Mesh<V>, render_device: &RenderDevice, registry: &mut RenderRegistry) -> MeshHandle<V> {
+        let mut handle = MeshHandle {
+            vertex_buffer: registry.new_buffer::<V>(render_device, mesh.vertices.len().max(1), BufferUsages::VERTEX),
             index_buffer: None,
+            count: 0,
+            vertex: PhantomData,
+        };
+        handle.write(mesh, render_device, registry);
+        handle
+    }
+
+    pub fn write(&mut self, mesh: &Mesh<V>, render_device: &RenderDevice, registry: &mut RenderRegistry) {
+        if let Some(buffer) = registry.get_buffer_mut(self.vertex_buffer) {
+            buffer.fill(render_device, 0, &mesh.vertices);
+        }
+
+        match (self.index_buffer, mesh.indices.is_empty()) {
+            (Some(handle), true) => {
+                registry.remove_buffer(handle);
+                self.index_buffer = None;
+            }
+            (None, false) => {
+                self.index_buffer = Some(registry.new_buffer::<u32>(render_device, mesh.indices.len(), BufferUsages::INDEX));
+            }
+            _ => {}
+        }
+
+        if let Some(handle) = self.index_buffer
+            && let Some(buffer) = registry.get_buffer_mut(handle)
+        {
+            buffer.fill(render_device, 0, &mesh.indices);
+        }
+
+        self.count = match mesh.indices.len() {
+            0 => mesh.vertices.len() as u32,
+            indices => indices as u32,
+        };
+    }
+}
+
+#[cfg(feature = "render")]
+impl<V: Send + Sync + 'static> MeshHandle<V> {
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    pub fn release(self, registry: &mut RenderRegistry) {
+        registry.remove_buffer(self.vertex_buffer);
+        if let Some(buffer) = self.index_buffer {
+            registry.remove_buffer(buffer);
         }
     }
 }
 
 #[cfg(feature = "render")]
-impl<V: Send + Sync + 'static> Mesh<V> {
-    pub fn release(&mut self, registry: &mut RenderRegistry) {
-        if let Some(buffer) = self.vertex_buffer.take() {
-            registry.remove_buffer(buffer);
-        }
-        if let Some(buffer) = self.index_buffer.take() {
-            registry.remove_buffer(buffer);
-        }
-    }
-}
-
-#[cfg(feature = "render")]
-impl<V: Pod + Send + Sync + 'static> Drawable for Mesh<V> {
-    fn update(&mut self, render_device: &mut RenderDevice, registry: &mut RenderRegistry) {
-        if self.vertex_buffer.is_none() {
-            self.vertex_buffer = Some(
-                registry.new_buffer::<V>(render_device, self.vertices.len(), BufferUsages::VERTEX)
-            );
-        }
-
-        if self.index_buffer.is_none() && !self.indices.is_empty() {
-            self.index_buffer = Some(
-                registry.new_buffer::<u32>(render_device, self.indices.len(), BufferUsages::INDEX)
-            );
-        }
-
-        let Some(vb) = self.vertex_buffer else { unreachable!() };
-
-        registry
-            .get_buffer_mut(vb)
-            .expect("Cannot call update() on Mesh")
-            .fill(render_device, 0, &self.vertices);
-
-        if let Some(ib) = self.index_buffer {
-            registry
-                .get_buffer_mut(ib)
-                .expect("Cannot call update() on Mesh")
-                .fill(render_device, 0, &self.indices);
-        }
-    }
-
+impl<V: Send + Sync + 'static> Drawable for MeshHandle<V> {
     fn vertex_buffer(&self) -> BufferHandle {
         self.vertex_buffer
-            .expect("Mesh is not set up with update()")
     }
 
     fn index_buffer(&self) -> Option<BufferHandle> {
-        match self.indices.len() {
-            0 => None,
-            _ => Some(
-                self.index_buffer
-                    .expect("Mesh is not set up with update()")
-            ),
-        }
+        self.index_buffer
     }
 
     fn indices(&self) -> u32 {
-        self.indices.len() as u32
+        self.count
     }
 }

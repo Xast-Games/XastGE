@@ -1,37 +1,9 @@
-use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use rayon::prelude::*;
 
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, TerrainVertex};
 
 use super::{config::TerrainConfig, tile::TileData};
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
-pub struct TerrainVertex {
-    pub position: Vec3,
-    pub normal: Vec3,
-    pub splat: [u8; 4],
-    pub hints: [u8; 4],
-}
-
-#[cfg(feature = "render")]
-impl TerrainVertex {
-    const ATTRIBS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-        0 => Float32x3,
-        1 => Float32x3,
-        2 => Unorm8x4,
-        3 => Unorm8x4,
-    ];
-
-    pub fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TerrainVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: Self::ATTRIBS,
-        }
-    }
-}
 
 pub fn tile_mesh(config: &TerrainConfig, tile: &TileData) -> Mesh<TerrainVertex> {
     let n = tile.samples;

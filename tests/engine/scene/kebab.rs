@@ -1,13 +1,18 @@
 use std::path::PathBuf;
 
 use flecs_ecs::prelude::*;
-use glam::{Quat, Vec2, Vec3, Vec4};
+use glam::{Quat, Vec3, Vec4};
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(feature = "physics")]
+use xastge::physics::components::{ColliderDescriptor, ColliderKind, RigidBodyDescriptor, RigidBodyKind};
 use xastge::{
-    math::Transform,
+    Update,
+    light::{Cone, LightSource, Sunlight},
+    math::{GlobalTransform, Transform},
     scene::kebab::*,
-    terrain::{Anchor, Footprint, Landmark, Location, River, Road, TerrainAnchor, WorldPath},
+    terrain::{Anchor, Footprint, TerrainAnchor},
+    world::{Landmark, Location, River, Road, WorldPath},
 };
 
 fn document(roots: Value, nodes: Value) -> String {
@@ -33,6 +38,16 @@ fn world() -> World {
     let world = World::new();
     world.import::<KebabModule>();
     world
+}
+
+fn propagate(world: &World) {
+    let pipeline = world
+        .pipeline()
+        .with(flecs::system::System)
+        .with(Update)
+        .build()
+        .id();
+    world.run_pipeline_time(pipeline, 0.0);
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -143,11 +158,20 @@ fn spawn_creates_entities_with_components() {
 
     assert_eq!(room.parent().map(|p| p.id()), Some(report.root));
     assert_eq!(crate_entity.parent().map(|p| p.id()), Some(room.id()));
-    assert_eq!(room.try_cloned::<&PointLight>().map(|l| l.intensity), Some(1000.0));
-    assert_eq!(crate_entity.try_cloned::<&BoxCollider>().map(|c| c.size), Some(Vec3::new(2.0, 3.0, 4.0)));
+    assert_eq!(room.try_cloned::<&LightSource>().map(|l| (l.intensity, l.range, l.cone)), Some((1000.0, 10.0, None)));
+    #[cfg(feature = "physics")]
+    {
+        assert_eq!(
+            crate_entity.try_cloned::<&ColliderDescriptor>().map(|c| c.kind),
+            Some(ColliderKind::Cuboid { width: 1.0, height: 1.5, depth: 2.0 })
+        );
+        assert_eq!(crate_entity.try_cloned::<&RigidBodyDescriptor>().map(|b| b.kind), Some(RigidBodyKind::Static));
+    }
     assert_eq!(crate_entity.try_cloned::<&Greybox>().map(|g| g.shape), Some(GreyboxShape::Sphere));
 
-    let at = crate_entity.cloned::<&Transform>().translation;
+    assert_eq!(crate_entity.cloned::<&Transform>().translation, Vec3::new(0.0, 1.0, 0.0));
+    propagate(&world);
+    let at = crate_entity.cloned::<&GlobalTransform>().translation();
     assert!((at - Vec3::new(105.0, 1.0, 0.0)).length() < 1e-4);
     assert_eq!(
         crate_entity.cloned::<&KebabNodeInfo>(),
@@ -161,7 +185,7 @@ fn spawn_reports_unknown_archetypes_and_bad_params() {
         json!([0, 1]),
         json!([
             node("a", [0.0; 3], json!([{ "id": "dragon" }])),
-            node("b", [0.0; 3], json!([{ "id": "collider_sphere", "params": { "radius": "big" } }])),
+            node("b", [0.0; 3], json!([{ "id": "point_light", "params": { "color": "(1.0, 1.0, 1.0)", "intensity": "big", "range": 1.0 } }])),
         ]),
     );
 
@@ -171,7 +195,7 @@ fn spawn_reports_unknown_archetypes_and_bad_params() {
     assert_eq!(report.entities.len(), 2);
     assert_eq!(report.issues.len(), 2);
     assert!(report.issues[0].message.contains("unknown archetype `dragon`"));
-    assert!(report.issues[1].message.contains("collider_sphere"));
+    assert!(report.issues[1].message.contains("point_light"));
 }
 
 #[test]
@@ -245,7 +269,9 @@ fn prefabs_spawn_under_their_node_and_cycles_are_reported() {
     assert_eq!(report.entities.len(), 2);
     let street = world.entity_from_id(report.entities[1]);
     assert_eq!(street.parent().map(|p| p.id()), Some(report.entities[0]));
-    assert!((street.cloned::<&Transform>().translation - Vec3::new(3.0, 0.0, 2.0)).length() < 1e-4);
+    assert_eq!(street.cloned::<&Transform>().translation, Vec3::new(3.0, 0.0, 0.0));
+    propagate(&world);
+    assert!((street.cloned::<&GlobalTransform>().translation() - Vec3::new(3.0, 0.0, 2.0)).length() < 1e-4);
     assert_eq!(report.issues.len(), 1);
     assert!(report.issues[0].message.contains("refers back"));
 }
@@ -452,13 +478,16 @@ fn locations_take_their_footprint_and_constraints_from_the_node() {
     assert!(report.issues[0].message.contains("needs a greybox"));
     assert!(world.entity_from_id(report.entities[1]).try_cloned::<&Location>().is_none());
 
-    let location = world.entity_from_id(report.entities[0]).cloned::<&Location>();
-    assert_eq!(location.name, "Rail Town");
-    assert!((location.position - Vec3::new(300.0, 150.0, 600.0)).length() < 1e-3);
-    assert!((location.yaw_degrees - 20.0).abs() < 1e-3);
+    propagate(&world);
+    let town = world.entity_from_id(report.entities[0]);
+    let location = town.cloned::<&Location>();
+    let placement = town.cloned::<&GlobalTransform>();
+    assert_eq!(town.cloned::<&KebabNodeInfo>().label(), "Rail Town");
+    assert!((placement.translation() - Vec3::new(300.0, 150.0, 600.0)).length() < 1e-3);
+    assert!((placement.yaw_degrees() - 20.0).abs() < 1e-3);
     assert!(matches!(location.footprint, Footprint::Rect { width, depth } if (width - 260.0).abs() < 1e-3 && (depth - 180.0).abs() < 1e-3));
     assert_eq!(location.constraints.max_slope_degrees, Some(8.0));
-    assert_eq!(location.constraints.elevation, Some(Vec2::new(80.0, 350.0)));
+    assert_eq!(location.constraints.elevation, Some(80.0..=350.0));
     assert_eq!(location.constraints.river_within, None);
     assert!(location.constraints.road_access);
     assert!(matches!(&anchors(&world)[..], [Anchor::Plateau { .. }]));
@@ -486,7 +515,6 @@ fn roads_and_rivers_are_chains_and_landmarks_are_points() {
     assert_eq!(
         roads,
         vec![WorldPath {
-            name: "a".to_owned(),
             points: vec![Vec3::new(0.0, 100.0, 0.0), Vec3::new(100.0, 110.0, 0.0), Vec3::new(200.0, 120.0, 50.0)],
             width: 8.0,
         }]
@@ -498,29 +526,41 @@ fn roads_and_rivers_are_chains_and_landmarks_are_points() {
     assert_eq!(report.issues.len(), 1, "{:?}", report.issues);
     assert!(report.issues[0].message.contains("at least two nodes"));
 
-    assert_eq!(
-        world.entity_from_id(report.entities[4]).cloned::<&Landmark>(),
-        Landmark { name: "Grey Peak".to_owned(), kind: "peak".to_owned(), position: Vec3::new(500.0, 900.0, 500.0) }
-    );
+    let peak = world.entity_from_id(report.entities[4]);
+    assert_eq!(peak.cloned::<&Landmark>(), Landmark { kind: "peak".to_owned() });
+    assert_eq!(peak.cloned::<&KebabNodeInfo>().label(), "Grey Peak");
 }
 
-#[cfg(feature = "app")]
 #[test]
-fn editor_lights_become_light_sources() {
-    let color = Vec3::new(1.0, 0.5, 0.25);
-    let point = point_light_source(&PointLight { color, intensity: 800.0, range: 6.0, shadows: false });
-    assert_eq!((point.color, point.intensity, point.range, point.cone), (color, 800.0, 6.0, None));
-
-    let spot = spot_light_source(&SpotLight {
-        color,
-        intensity: 1000.0,
-        range: 10.0,
-        inner_angle: 25.0,
-        outer_angle: 35.0,
-        shadows: false,
+fn editor_lights_become_engine_lights() {
+    let spot = json!({
+        "color": "(1.0, 0.5, 0.25)",
+        "intensity": 1000.0,
+        "range": 10.0,
+        "inner_angle": 25.0,
+        "outer_angle": 35.0,
+        "shadows": false
     });
-    let cone = spot.cone.expect("spot lights have a cone");
-    assert_eq!((cone.inner_degrees, cone.outer_degrees), (25.0, 35.0));
+    let sun = json!({ "color": "(1.0, 0.9, 0.8)", "intensity": 1.5, "shadows": true });
+    let scene = scene(
+        json!([0, 1]),
+        json!([
+            node("lamp", [0.0; 3], json!([{ "id": "spot_light", "params": spot }])),
+            node("sun", [0.0; 3], json!([{ "id": "dir_light", "params": sun }])),
+        ]),
+    );
+
+    let world = world();
+    let report = spawn_scene(&world, &scene, Transform::default());
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+
+    let lamp = world.entity_from_id(report.entities[0]).cloned::<&LightSource>();
+    assert_eq!(lamp.color, Vec3::new(1.0, 0.5, 0.25));
+    assert_eq!(lamp.cone, Some(Cone { inner_degrees: 25.0, outer_degrees: 35.0 }));
+    assert_eq!(
+        world.entity_from_id(report.entities[1]).try_cloned::<&Sunlight>(),
+        Some(Sunlight { color: Vec3::new(1.0, 0.9, 0.8), strength: 1.5, shadows: true })
+    );
 }
 
 #[cfg(feature = "app")]

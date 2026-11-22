@@ -37,7 +37,7 @@ pub struct TimeModule;
 
 impl Module for TimeModule {
     fn module(world: &World) {
-        world.system::<&mut Time>()
+        world.system_named::<&mut Time>("Advance time")
             .kind(Update)
             .each(|time| {
                 time.update(Instant::now());

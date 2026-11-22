@@ -7,7 +7,7 @@ use rapier3d::pipeline::{
 use crate::{
     Render, Setup, Update,
     app::RenderSlot,
-    math::Transform,
+    math::GlobalTransform,
     physics::handler::PhysicsHandler,
     render::{
         Drawable, RenderDevice, RenderSurface,
@@ -98,10 +98,6 @@ impl PhysicsDebugLines {
 }
 
 impl Drawable for PhysicsDebugLines {
-    fn update(&mut self, render_device: &mut RenderDevice, registry: &mut RenderRegistry) {
-        self.upload(render_device, registry);
-    }
-
     fn vertex_buffer(&self) -> BufferHandle {
         self.buffer.expect("PhysicsDebugLines is not set up with update()")
     }
@@ -154,6 +150,10 @@ impl Material for PhysicsDebugMaterial {
         false
     }
 
+    fn depth_compare() -> CompareFunction {
+        CompareFunction::Always
+    }
+
     fn load_op() -> LoadOp<GpuColor> {
         LoadOp::Load
     }
@@ -167,7 +167,10 @@ impl Module for PhysicsRenderDebugModule {
         world.component::<PhysicsDebugLines>().add_trait::<Singleton>();
         world.set(PhysicsDebugLines::new());
 
-        world.system::<(Option<&mut RenderRegistry>, &RenderSlot)>()
+        world.system_named::<(
+            Option<&mut RenderRegistry>,
+            &RenderSlot,
+        )>("Register physics debug material")
             .kind(Setup)
             .each(|(maybe_registry, render_slot)| {
                 if let Some(registry) = maybe_registry {
@@ -179,7 +182,10 @@ impl Module for PhysicsRenderDebugModule {
             });
 
         // Rebuild the collider wireframe lines from the current physics state
-        world.system::<(&PhysicsHandler, &mut PhysicsDebugLines)>()
+        world.system_named::<(
+            &PhysicsHandler,
+            &mut PhysicsDebugLines,
+        )>("Collect collider lines")
             .kind(Update)
             .each(|(handler, debug_lines)| {
                 debug_lines.rebuild(handler);
@@ -189,7 +195,11 @@ impl Module for PhysicsRenderDebugModule {
             .with(PerspectiveCamera::id())
             .build();
 
-        world.system::<(&mut RenderSlot, &mut RenderRegistry, &mut PhysicsDebugLines)>()
+        world.system_named::<(
+            &mut RenderSlot,
+            &mut RenderRegistry,
+            &mut PhysicsDebugLines,
+        )>("Draw collider lines")
             .kind(Render)
             .each(move |(slot, registry, debug_lines)| {
                 debug_lines.upload(slot.device(), registry);
@@ -208,7 +218,7 @@ impl Module for PhysicsRenderDebugModule {
                 camera_query.each(|cam_buffer| {
                     render_pass.draw(device, registry, DrawDescriptor::<_, _> {
                         drawable: Some(&*debug_lines),
-                        instance_data: Some(&Transform::default()),
+                        instance_data: Some(&GlobalTransform::default()),
                         global_shader_resources: &[cam_buffer.resource()],
                         material: &PhysicsDebugMaterial,
                     });

@@ -1,12 +1,10 @@
-use flecs_ecs::prelude::*;
-use glam::Vec2;
 use serde::Deserialize;
 
-use crate::terrain::{Constraints, Landmark, Location, River, Road, WorldPath};
+use crate::world::{Constraints, Landmark, Location, River, Road, WorldPath};
 
 use super::{
     archetypes::{Archetypes, SpawnContext},
-    terrain::{chain, footprint, placed},
+    terrain::{chain, footprint},
     value::ArchetypeError,
 };
 
@@ -28,7 +26,7 @@ impl LocationParams {
     fn constraints(&self) -> Constraints {
         Constraints {
             max_slope_degrees: (self.max_slope_degrees > 0.0).then_some(self.max_slope_degrees),
-            elevation: (self.max_elevation > self.min_elevation).then(|| Vec2::new(self.min_elevation, self.max_elevation)),
+            elevation: (self.max_elevation > self.min_elevation).then(|| self.min_elevation..=self.max_elevation),
             river_within: (self.river_within > 0.0).then_some(self.river_within),
             road_access: self.road_access,
         }
@@ -49,20 +47,15 @@ fn path(context: &SpawnContext<'_>, archetype: &str, width: f32) -> Result<Optio
     let Some(points) = chain(context, archetype)? else {
         return Ok(None);
     };
-    let scale = placed(context.world_matrix(context.node)).scale;
-    Ok(Some(WorldPath { name: context.node.label(), points, width: width * scale }))
+    Ok(Some(WorldPath { points, width: width * context.global.scale() }))
 }
 
 pub(crate) fn register(archetypes: &mut Archetypes) {
     archetypes
         .handler(LOCATION, |context, entity, instance| {
             let params = instance.params::<LocationParams>()?;
-            let (at, footprint) = footprint(context, LOCATION)?;
             entity.set(Location {
-                name: context.node.label(),
-                position: at.position,
-                yaw_degrees: at.yaw_degrees,
-                footprint,
+                footprint:   footprint(context, LOCATION)?,
                 constraints: params.constraints(),
             });
             Ok(())
@@ -81,13 +74,9 @@ pub(crate) fn register(archetypes: &mut Archetypes) {
             }
             Ok(())
         })
-        .handler(LANDMARK, |context, entity, instance| {
+        .handler(LANDMARK, |_, entity, instance| {
             let params = instance.params::<LandmarkParams>()?;
-            entity.set(Landmark {
-                name: context.node.label(),
-                kind: params.kind,
-                position: placed(context.world_matrix(context.node)).position,
-            });
+            entity.set(Landmark { kind: params.kind });
             Ok(())
         });
 }

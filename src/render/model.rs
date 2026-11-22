@@ -1,22 +1,24 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
-use flecs_ecs::macros::Component;
-use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
+use flecs_ecs::prelude::*;
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use image::RgbaImage;
 use thiserror::Error;
 
-use crate::mesh::{Mesh, Vertex};
+use crate::{
+    math::Transform,
+    mesh::{Mesh, MeshHandle, Vertex},
+};
 
 use super::{
     RenderDevice,
-    lit::{LitMaterial, LitParams},
+    material::{LitMaterial, LitParams},
     registry::RenderRegistry,
     texture::{TextureDescriptor, TextureHandle},
     types::*,
-    updated,
 };
 
 #[derive(Debug, Error)]
@@ -27,90 +29,158 @@ pub enum ModelError {
     Format { path: PathBuf, message: String },
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SurfaceData {
-    pub name: Option<String>,
-    pub base_color: Vec4,
-    pub texture: Option<usize>,
-    pub roughness: f32,
-}
-
-impl Default for SurfaceData {
-    fn default() -> Self {
-        SurfaceData { name: None, base_color: Vec4::ONE, texture: None, roughness: 0.8 }
-    }
-}
-
 #[derive(Debug, Clone)]
-pub struct PartData {
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u32>,
-    pub surface: usize,
+pub struct GltfModelPiece {
+    pub mesh: MeshHandle<Vertex>,
+    pub material: LitMaterial,
+    pub transform: Transform,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ModelData {
-    pub parts: Vec<PartData>,
-    pub surfaces: Vec<SurfaceData>,
-    pub images: Vec<Option<RgbaImage>>,
-}
+pub fn load_model(
+    path: impl AsRef<Path>,
+    render_device: &RenderDevice,
+    registry: &mut RenderRegistry,
+) -> Result<Vec<GltfModelPiece>, ModelError> {
+    let path = path.as_ref();
+    let (document, buffers, images) =
+        gltf::import(path).map_err(|source| ModelError::Gltf { path: path.to_owned(), source })?;
 
-impl ModelData {
-    pub fn load(path: impl AsRef<Path>) -> Result<ModelData, ModelError> {
-        let path = path.as_ref();
-        let (document, buffers, images) =
-            gltf::import(path).map_err(|source| ModelError::Gltf { path: path.to_owned(), source })?;
+    let scene = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+        .ok_or_else(|| ModelError::Format { path: path.to_owned(), message: "has no scene".to_owned() })?;
 
-        let scene = document
-            .default_scene()
-            .or_else(|| document.scenes().next())
-            .ok_or_else(|| ModelError::Format { path: path.to_owned(), message: "has no scene".to_owned() })?;
+    let textures: Vec<Option<TextureHandle>> = images
+        .iter()
+        .map(|image| rgba(image).map(|image| registry.new_texture_2d(render_device, &image, texture_descriptor())))
+        .collect();
 
-        let mut model = ModelData {
-            parts: Vec::new(),
-            surfaces: document.materials().map(|m| surface(&m)).collect(),
-            images: images.iter().map(rgba).collect(),
-        };
-        let fallback = model.surfaces.len();
-        model.surfaces.push(SurfaceData::default());
+    let materials = document
+        .materials()
+        .map(|material| lit_material(&material, &textures, render_device, registry))
+        .collect();
 
-        for node in scene.nodes() {
-            model.collect(&node, Mat4::IDENTITY, &buffers, fallback, 0);
-        }
-        Ok(model)
+    let mut loader = Loader {
+        buffers: &buffers,
+        render_device,
+        registry,
+        materials,
+        fallback: None,
+        meshes: HashMap::new(),
+        pieces: Vec::new(),
+    };
+    for node in scene.nodes() {
+        walk(&node, Mat4::IDENTITY, 0, &mut |node, matrix| loader.node(node, matrix));
     }
+    Ok(loader.pieces)
+}
 
-    fn collect(&mut self, node: &gltf::Node, parent: Mat4, buffers: &[gltf::buffer::Data], fallback: usize, depth: usize) {
-        if depth > 64 {
+pub fn spawn_pieces(pieces: &[GltfModelPiece], parent: EntityView<'_>) {
+    let world = parent.world();
+    for piece in pieces {
+        world
+            .entity()
+            .child_of(parent)
+            .set(piece.mesh)
+            .set(piece.material.clone())
+            .set(piece.transform);
+    }
+}
+
+struct Loader<'a> {
+    buffers: &'a [gltf::buffer::Data],
+    render_device: &'a RenderDevice,
+    registry: &'a mut RenderRegistry,
+    materials: Vec<LitMaterial>,
+    fallback: Option<LitMaterial>,
+    meshes: HashMap<usize, Vec<GltfModelPiece>>,
+    pieces: Vec<GltfModelPiece>,
+}
+
+impl Loader<'_> {
+    fn node(&mut self, node: &gltf::Node, matrix: Mat4) {
+        let Some(mesh) = node.mesh() else {
             return;
+        };
+        let transform = Transform::from_matrix(matrix);
+        for piece in self.mesh(&mesh) {
+            self.pieces.push(GltfModelPiece { transform, ..piece });
+        }
+    }
+
+    fn mesh(&mut self, mesh: &gltf::Mesh) -> Vec<GltfModelPiece> {
+        if let Some(known) = self.meshes.get(&mesh.index()) {
+            return known.clone();
         }
 
-        let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
-        if let Some(mesh) = node.mesh() {
-            for primitive in mesh.primitives() {
-                if primitive.mode() != gltf::mesh::Mode::Triangles {
-                    continue;
-                }
-                let surface = primitive.material().index().unwrap_or(fallback);
-                if let Some(part) = part(&primitive, buffers, world, surface) {
-                    self.parts.push(part);
-                }
-            }
+        let mut uploaded = Vec::new();
+        for primitive in mesh.primitives() {
+            let Some(data) = read_mesh(&primitive, self.buffers) else {
+                continue;
+            };
+            let material = match primitive.material().index().and_then(|i| self.materials.get(i)) {
+                Some(material) => material.clone(),
+                None => self.fallback(),
+            };
+            uploaded.push(GltfModelPiece {
+                mesh:      MeshHandle::upload(&data, self.render_device, self.registry),
+                material,
+                transform: Transform::default(),
+            });
         }
 
-        for child in node.children() {
-            self.collect(&child, world, buffers, fallback, depth + 1);
+        self.meshes.insert(mesh.index(), uploaded.clone());
+        uploaded
+    }
+
+    fn fallback(&mut self) -> LitMaterial {
+        if let Some(material) = &self.fallback {
+            return material.clone();
         }
+        let albedo = self.registry.white_texture(self.render_device);
+        let material = LitMaterial::new(LitParams::default(), albedo, self.render_device, self.registry);
+        self.fallback = Some(material.clone());
+        material
     }
 }
 
-fn surface(material: &gltf::Material) -> SurfaceData {
+fn walk(node: &gltf::Node, parent: Mat4, depth: usize, visit: &mut impl FnMut(&gltf::Node, Mat4)) {
+    if depth > 64 {
+        return;
+    }
+    let matrix = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+    visit(node, matrix);
+    for child in node.children() {
+        walk(&child, matrix, depth + 1, visit);
+    }
+}
+
+fn lit_material(
+    material: &gltf::Material,
+    textures: &[Option<TextureHandle>],
+    render_device: &RenderDevice,
+    registry: &mut RenderRegistry,
+) -> LitMaterial {
     let pbr = material.pbr_metallic_roughness();
-    SurfaceData {
-        name: material.name().map(str::to_owned),
-        base_color: Vec4::from_array(pbr.base_color_factor()),
-        texture: pbr.base_color_texture().map(|info| info.texture().source().index()),
-        roughness: pbr.roughness_factor(),
+    let texture = pbr
+        .base_color_texture()
+        .and_then(|info| textures.get(info.texture().source().index()).copied().flatten());
+    let albedo = match texture {
+        Some(texture) => texture,
+        None => registry.white_texture(render_device),
+    };
+    let params = LitParams::new(Vec4::from_array(pbr.base_color_factor()), pbr.roughness_factor());
+    LitMaterial::new(params, albedo, render_device, registry)
+}
+
+fn texture_descriptor() -> TextureDescriptor {
+    TextureDescriptor {
+        label: "Model".to_owned(),
+        filter: FilterMode::Linear,
+        mipmap_filter: FilterMode::Linear,
+        address_mode: AddressMode::Repeat,
+        anisotropy: 8,
+        ..Default::default()
     }
 }
 
@@ -140,7 +210,10 @@ fn smooth_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
     normals.into_iter().map(|n| n.normalize_or(Vec3::Y)).collect()
 }
 
-fn part(primitive: &gltf::Primitive, buffers: &[gltf::buffer::Data], world: Mat4, surface: usize) -> Option<PartData> {
+fn read_mesh(primitive: &gltf::Primitive, buffers: &[gltf::buffer::Data]) -> Option<Mesh<Vertex>> {
+    if primitive.mode() != gltf::mesh::Mode::Triangles {
+        return None;
+    }
     let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|data| &data.0[..]));
 
     let positions: Vec<Vec3> = reader.read_positions()?.map(Vec3::from_array).collect();
@@ -163,79 +236,106 @@ fn part(primitive: &gltf::Primitive, buffers: &[gltf::buffer::Data], world: Mat4
         .map(|coords| coords.into_f32().map(Vec2::from_array).collect())
         .unwrap_or_default();
 
-    let normal_matrix = Mat3::from_mat4(world).inverse().transpose();
-    if world.determinant() < 0.0 {
-        for tri in indices.chunks_exact_mut(3) {
-            tri.swap(1, 2);
-        }
-    }
-
     let vertices = positions
         .iter()
         .zip(&normals)
         .enumerate()
         .map(|(i, (position, normal))| Vertex {
-            position: world.transform_point3(*position),
-            normal: (normal_matrix * *normal).normalize_or(Vec3::Y),
+            position: *position,
+            normal: normal.normalize_or(Vec3::Y),
             texcoord: texcoords.get(i).copied().unwrap_or(Vec2::ZERO),
         })
         .collect();
 
-    Some(PartData { vertices, indices, surface })
+    Some(Mesh::new(vertices, indices))
 }
 
-#[derive(Debug, Clone)]
-pub struct ModelPart {
-    pub mesh: Mesh<Vertex>,
-    pub material: LitMaterial,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[derive(Component, Debug, Clone)]
-pub struct Model {
-    pub parts: Arc<Vec<ModelPart>>,
-}
+    fn quad_bin() -> Vec<u8> {
+        let positions = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]];
+        let indices = [0u16, 3, 2, 0, 2, 1];
 
-fn texture_descriptor() -> TextureDescriptor {
-    TextureDescriptor {
-        label: "Model".to_owned(),
-        filter: FilterMode::Linear,
-        mipmap_filter: FilterMode::Linear,
-        address_mode: AddressMode::Repeat,
-        anisotropy: 8,
-        ..Default::default()
-    }
-}
-
-impl Model {
-    pub fn new(parts: Vec<ModelPart>) -> Model {
-        Model { parts: Arc::new(parts) }
+        let mut bytes = Vec::new();
+        for p in positions.iter().flatten() {
+            bytes.extend_from_slice(&p.to_le_bytes());
+        }
+        for i in indices {
+            bytes.extend_from_slice(&i.to_le_bytes());
+        }
+        bytes
     }
 
-    pub fn upload(data: &ModelData, render_device: &mut RenderDevice, registry: &mut RenderRegistry) -> Model {
-        let mut textures: Vec<Option<TextureHandle>> = Vec::with_capacity(data.images.len());
-        for image in &data.images {
-            textures.push(image.as_ref().map(|image| registry.new_texture_2d(render_device, image, texture_descriptor())));
+    const QUAD_GLTF: &str = r#"{
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0, 2] }],
+        "nodes": [
+            { "translation": [10.0, 0.0, 0.0], "scale": [2.0, 2.0, 2.0], "children": [1] },
+            { "mesh": 0, "translation": [0.0, 1.0, 0.0] },
+            { "mesh": 0, "translation": [-5.0, 0.0, 0.0] }
+        ],
+        "meshes": [{
+            "primitives": [
+                { "attributes": { "POSITION": 0 }, "indices": 1, "material": 0 },
+                { "attributes": { "POSITION": 0 }, "indices": 1 }
+            ]
+        }],
+        "materials": [{ "name": "Red", "pbrMetallicRoughness": { "baseColorFactor": [1.0, 0.0, 0.0, 1.0], "roughnessFactor": 0.3 } }],
+        "buffers": [{ "uri": "quad.bin", "byteLength": 60 }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 48, "target": 34962 },
+            { "buffer": 0, "byteOffset": 48, "byteLength": 12, "target": 34963 }
+        ],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 0.0, 1.0] },
+            { "bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR" }
+        ]
+    }"#;
+
+    fn quad(name: &str) -> (gltf::Document, Vec<gltf::buffer::Data>) {
+        let dir = std::env::temp_dir().join(format!("xastge-model-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        std::fs::write(dir.join("quad.bin"), quad_bin()).unwrap();
+        std::fs::write(dir.join("quad.gltf"), QUAD_GLTF).unwrap();
+        let (document, buffers, _) = gltf::import(dir.join("quad.gltf")).expect("quad loads");
+        (document, buffers)
+    }
+
+    #[test]
+    fn meshes_stay_in_their_own_space() {
+        let (document, buffers) = quad("mesh");
+        let primitive = document.meshes().next().unwrap().primitives().next().unwrap();
+
+        let mesh = read_mesh(&primitive, &buffers).expect("triangles are read");
+
+        assert_eq!(mesh.indices, vec![0, 3, 2, 0, 2, 1]);
+        assert_eq!(mesh.vertices[2].position, Vec3::new(1.0, 0.0, 1.0));
+        for vertex in &mesh.vertices {
+            assert!((vertex.normal - Vec3::Y).length() < 1e-5, "{:?}", vertex.normal);
+            assert_eq!(vertex.texcoord, Vec2::ZERO);
+        }
+    }
+
+    #[test]
+    fn walk_composes_node_transforms() {
+        let (document, _) = quad("walk");
+        let scene = document.default_scene().unwrap();
+
+        let mut placed = Vec::new();
+        for node in scene.nodes() {
+            walk(&node, Mat4::IDENTITY, 0, &mut |node, matrix| {
+                if node.mesh().is_some() {
+                    placed.push(matrix);
+                }
+            });
         }
 
-        let mut materials = Vec::with_capacity(data.surfaces.len());
-        for surface in &data.surfaces {
-            let albedo = match surface.texture.and_then(|i| textures.get(i).copied().flatten()) {
-                Some(texture) => texture,
-                None => registry.white_texture(render_device),
-            };
-            let params = LitParams::new(surface.base_color, surface.roughness);
-            materials.push(LitMaterial::new(params, albedo, render_device, registry));
-        }
-
-        let mut parts = Vec::with_capacity(data.parts.len());
-        for part in &data.parts {
-            let Some(material) = materials.get(part.surface) else {
-                continue;
-            };
-            let mesh = Mesh::new(part.vertices.clone(), part.indices.clone());
-            parts.push(ModelPart { mesh: updated(mesh, render_device, registry), material: material.clone() });
-        }
-
-        Model::new(parts)
+        assert_eq!(placed.len(), 2);
+        let corner = placed[0].transform_point3(Vec3::new(1.0, 0.0, 1.0));
+        assert!((corner - Vec3::new(12.0, 2.0, 2.0)).length() < 1e-5);
+        assert!(placed[1].abs_diff_eq(Mat4::from_translation(Vec3::new(-5.0, 0.0, 0.0)), 1e-6));
     }
 }

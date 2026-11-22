@@ -6,10 +6,10 @@ use std::{
 };
 
 use flecs_ecs::prelude::*;
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use serde::de::DeserializeOwned;
 
-use crate::math::Transform;
+use crate::math::{GlobalTransform, Transform, TransformModule};
 
 use super::{
     builtin::{self, KebabNodeInfo, KebabSceneRoot, NO_VOLUME, PREFAB_REF},
@@ -18,17 +18,23 @@ use super::{
 };
 
 pub struct SpawnContext<'a> {
+    /// Scene file being spawned: the top-level scene or the prefab currently being expanded.
     pub scene: &'a KebabScene,
+    /// Node whose archetype is being handled.
     pub node: &'a KebabNode,
+    /// Position of `node` in `scene.nodes`.
     pub index: usize,
-    pub transform: Transform,
+    /// World transform of `node`, including the spawn root and enclosing prefab nodes.
+    pub global: GlobalTransform,
+    /// World transform of this scene's origin.
     root: Mat4,
+    /// Node id to spawned entity, for nodes of this scene only.
     entities: &'a HashMap<String, Entity>,
 }
 
 impl SpawnContext<'_> {
-    pub fn world_matrix(&self, node: &KebabNode) -> Mat4 {
-        self.root * node.world
+    pub fn global_of(&self, node: &KebabNode) -> GlobalTransform {
+        GlobalTransform(self.root * node.world)
     }
 
     pub fn path(&self, relative: &str) -> PathBuf {
@@ -104,6 +110,8 @@ pub struct KebabModule;
 
 impl Module for KebabModule {
     fn module(world: &World) {
+        world.import::<TransformModule>();
+
         world.component::<Archetypes>().add_trait::<flecs::Singleton>();
         world.set(Archetypes::with_builtins());
     }
@@ -118,9 +126,15 @@ pub struct SpawnIssue {
 
 impl fmt::Display for SpawnIssue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}: {}", self.scene.display(), self.node, self.message)
+        match self.node.is_empty() {
+            true => write!(f, "{}: {}", self.scene.display(), self.message),
+            false => write!(f, "{}: {}: {}", self.scene.display(), self.node, self.message),
+        }
     }
 }
+
+#[derive(Component, Debug, Clone, Default, PartialEq)]
+pub struct SceneIssues(pub Vec<SpawnIssue>);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpawnReport {
@@ -135,9 +149,8 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-fn transform(matrix: Mat4) -> Transform {
-    let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
-    Transform { translation, rotation, scale }
+fn local(node: &KebabNode) -> Transform {
+    Transform { translation: node.translation, rotation: node.rotation, scale: Vec3::splat(node.scale) }
 }
 
 struct Spawner<'w> {
@@ -163,7 +176,7 @@ impl Spawner<'_> {
             let entity = world
                 .entity()
                 .child_of(parent)
-                .set(transform(root * node.world))
+                .set(local(node))
                 .set(KebabNodeInfo { id: node.id.clone(), name: node.name.clone() });
             if let Some(greybox) = node.greybox.filter(|_| node.archetype(NO_VOLUME).is_none()) {
                 entity.set(greybox);
@@ -180,7 +193,7 @@ impl Spawner<'_> {
                 scene,
                 node,
                 index,
-                transform: transform(root * node.world),
+                global: GlobalTransform(root * node.world),
                 root,
                 entities: &ids,
             };
@@ -243,6 +256,7 @@ pub fn spawn_scene(world: &World, scene: &KebabScene, root: Transform) -> SpawnR
         issues: Vec::new(),
     };
     spawner.spawn(scene, root.to_matrix(), root_entity);
+    world.entity_from_id(root_entity).set(SceneIssues(spawner.issues.clone()));
 
     SpawnReport { root: root_entity, entities: spawner.entities, issues: spawner.issues }
 }

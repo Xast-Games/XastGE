@@ -1,6 +1,6 @@
 use pretty_type_name::pretty_type_name;
 
-use crate::render::material::Material;
+use crate::render::{material::Material, registry::RenderRegistry};
 
 use super::*;
 
@@ -138,7 +138,7 @@ impl<'a> RenderPass<'a> {
                 self.pass.set_index_buffer(index_buffer.inner().slice(..), wgpu::IndexFormat::Uint32);
                 self.pass.draw_indexed(0..drawable.indices(), 0, 0..1);
             } else {
-                self.pass.draw(0..buffer.capacity() as u32, 0..1);
+                self.pass.draw(0..drawable.indices(), 0..1);
             }
         } else {
             self.pass.draw(0..6, 0..1);

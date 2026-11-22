@@ -1,0 +1,178 @@
+use flecs_ecs::core::component_registration::ComponentId;
+
+use crate::render::{RenderDevice, registry::RenderRegistry, shader_resource::{ShaderResource, ShaderResourceLayout}, types::*};
+
+pub mod color;
+pub mod lit;
+pub mod skybox;
+pub mod terrain;
+pub mod tinted;
+
+pub use color::ColorMaterial;
+pub use lit::{LitMaterial, LitParams};
+pub use skybox::SkyboxMaterial;
+pub use terrain::{TerrainMaterial, TerrainTextureError, TerrainTextures};
+pub use tinted::TintedTextureMaterial;
+
+#[cfg(feature = "app")]
+pub use draw::draw_material;
+
+pub trait Material: ComponentId {
+    const LIT: bool = false;
+
+    fn shader() -> ShaderModuleDescriptor<'static>;
+
+    fn vertex_layout() -> Option<VertexBufferLayout<'static>>;
+
+    fn shader_resource_layout(render_device: &RenderDevice) -> ShaderResourceLayout;
+
+    fn shader_resource(
+        &self,
+        render_device: &RenderDevice,
+        registry: &RenderRegistry,
+    ) -> ShaderResource;
+
+    fn blend_state() -> BlendState {
+        BlendState::ALPHA_BLENDING
+    }
+
+    fn depth_write_enabled() -> bool {
+        true
+    }
+
+    fn depth_compare() -> CompareFunction {
+        CompareFunction::Less
+    }
+
+    fn front_face() -> FrontFace {
+        FrontFace::Ccw
+    }
+
+    fn cull_mode() -> Option<Face> {
+        Some(Face::Back)
+    }
+
+    fn topology() -> PrimitiveTopology {
+        PrimitiveTopology::TriangleList
+    }
+
+    fn load_op() -> LoadOp<GpuColor> {
+        LoadOp::Load
+    }
+
+    fn store_op() -> StoreOp {
+        StoreOp::Store
+    }
+}
+
+#[macro_export]
+macro_rules! material_module {
+    ($module:ident, $material:ty, $vertex:ty) => {
+        #[derive(::flecs_ecs::macros::Component)]
+        pub struct $module;
+
+        impl ::flecs_ecs::addons::Module for $module {
+            fn module(world: &::flecs_ecs::core::World) {
+                $crate::render::material::draw_material::<$material, $vertex>(world);
+            }
+        }
+    };
+}
+
+#[cfg(feature = "app")]
+pub use modules::*;
+
+#[cfg(feature = "app")]
+mod modules {
+    use crate::mesh::{TerrainVertex, Vertex};
+
+    use super::*;
+
+    crate::material_module!(ColorMaterialModule,         ColorMaterial,         Vertex);
+    crate::material_module!(SkyboxMaterialModule,        SkyboxMaterial,        Vertex);
+    crate::material_module!(TintedTextureMaterialModule, TintedTextureMaterial, Vertex);
+    crate::material_module!(LitMaterialModule,           LitMaterial,           Vertex);
+    crate::material_module!(TerrainMaterialModule,       TerrainMaterial,       TerrainVertex);
+}
+
+#[cfg(feature = "app")]
+mod draw {
+    use flecs_ecs::prelude::*;
+
+    use crate::{
+        Render, Setup,
+        app::RenderSlot,
+        math::GlobalTransform,
+        mesh::MeshHandle,
+        render::{
+            RenderModule, RenderSurface,
+            camera::{CameraBuffer, PerspectiveCamera},
+            lighting::{Lighting, cast_shadows},
+            pass::DrawDescriptor,
+            registry::RenderRegistry,
+            types::*,
+        },
+    };
+
+    use super::Material;
+
+    pub fn draw_material<M, V>(world: &World)
+    where
+        M: Material + 'static,
+        V: Send + Sync + 'static,
+    {
+        world.import::<RenderModule>();
+
+        world.system_named::<(
+            &mut RenderRegistry,
+            &RenderSlot,
+        )>("Register material")
+            .kind(Setup)
+            .each(|(registry, slot)| {
+                let device = slot.device();
+                let camera = CameraBuffer::layout(device);
+                let light = Lighting::layout(device);
+                let shadow = Lighting::shadow_layout(device);
+                let globals = [&camera, &light, &shadow];
+                registry.register_material::<M>(device, if M::LIT { &globals[..] } else { &globals[..1] });
+            });
+
+        if M::LIT {
+            cast_shadows::<M, V>(world);
+        }
+
+        let cameras = world.query::<&CameraBuffer>()
+            .with(PerspectiveCamera::id())
+            .build();
+        let drawables = world.query::<(&MeshHandle<V>, &M, &GlobalTransform)>().build();
+
+        world.system_named::<(
+            &mut RenderSlot,
+            &RenderRegistry,
+            &Lighting,
+        )>("Draw material")
+            .kind(Render)
+            .each(move |(slot, registry, lighting)| {
+                let (device, canvas, ctx) = slot.parts_mut();
+                let canvases: &[&dyn RenderSurface] = &[canvas];
+                let mut pass = ctx.render_pass(canvases, device.depth_texture(), Operations {
+                    load:  M::load_op(),
+                    store: M::store_op(),
+                });
+
+                cameras.each(|camera| {
+                    let lit = [camera.resource(), lighting.resource(), lighting.shadow_resource()];
+                    let globals = if M::LIT { &lit[..] } else { &lit[..1] };
+
+                    drawables.each(|(mesh, material, transform)| {
+                        pass.draw(device, registry, DrawDescriptor {
+                            drawable:                Some(mesh),
+                            instance_data:           Some(transform),
+                            global_shader_resources: globals,
+                            material,
+                        });
+                    });
+                });
+            });
+    }
+}

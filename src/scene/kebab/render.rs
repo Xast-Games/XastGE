@@ -1,46 +1,89 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use flecs_ecs::prelude::*;
-use glam::Vec4;
+use glam::{UVec3, UVec4, Vec4};
 
 use crate::{
     Render,
     app::RenderSlot,
-    mesh::{Mesh, Vertex},
+    math::TransformModule,
+    mesh::{Mesh, MeshHandle, Vertex},
     render::{
         RenderDevice,
-        lit::{Cone, LightSource, LitMaterial, LitParams},
-        model::{Model, ModelData, ModelPart},
+        material::{LitMaterial, LitMaterialModule, LitParams},
+        model::{GltfModelPiece, load_model, spawn_pieces},
         registry::{RenderRegistry, RenderRegistryModule},
-        updated,
     },
 };
 
 use super::{
-    builtin::{ModelRef, PointLight, SpotLight},
+    builtin::ModelRef,
     document::{Greybox, GreyboxShape},
 };
 
+#[derive(Component)]
+pub struct ModelSpawned;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GreyboxKey {
+    pub shape: GreyboxShape,
+    pub size_bits: UVec3,
+}
+
+impl GreyboxKey {
+    pub fn new(greybox: &Greybox) -> GreyboxKey {
+        GreyboxKey {
+            shape: greybox.shape,
+            size_bits: UVec3::from_array(greybox.size.to_array().map(f32::to_bits)),
+        }
+    }
+}
+
 #[derive(Component, Default)]
 pub struct ModelCache {
-    models: HashMap<PathBuf, Option<Model>>,
+    models: HashMap<PathBuf, Option<Arc<[GltfModelPiece]>>>,
+    greybox_meshes: HashMap<GreyboxKey, MeshHandle<Vertex>>,
+    greybox_materials: HashMap<UVec4, LitMaterial>,
 }
 
 impl ModelCache {
-    pub fn get(&mut self, path: &Path, render_device: &mut RenderDevice, registry: &mut RenderRegistry) -> Option<Model> {
+    pub fn model(&mut self, path: &Path, render_device: &RenderDevice, registry: &mut RenderRegistry) -> Option<Arc<[GltfModelPiece]>> {
         self.models
             .entry(path.to_owned())
-            .or_insert_with(|| match ModelData::load(path) {
-                Ok(data) => Some(Model::upload(&data, render_device, registry)),
+            .or_insert_with(|| match load_model(path, render_device, registry) {
+                Ok(pieces) => Some(Arc::from(pieces)),
                 Err(e) => {
                     log::error!("{e}");
                     None
                 }
             })
             .clone()
+    }
+
+    pub fn greybox(
+        &mut self,
+        greybox: &Greybox,
+        render_device: &RenderDevice,
+        registry: &mut RenderRegistry,
+    ) -> (MeshHandle<Vertex>, LitMaterial) {
+        let mesh = *self.greybox_meshes
+            .entry(GreyboxKey::new(greybox))
+            .or_insert_with(|| MeshHandle::upload(&greybox_mesh(greybox), render_device, registry));
+
+        let material = self.greybox_materials
+            .entry(UVec4::from_array(greybox.color.to_array().map(f32::to_bits)))
+            .or_insert_with(|| {
+                let albedo = registry.white_texture(render_device);
+                let params = LitParams::new(srgb_to_linear(greybox.color), 0.9);
+                LitMaterial::new(params, albedo, render_device, registry)
+            })
+            .clone();
+
+        (mesh, material)
     }
 }
 
@@ -58,60 +101,39 @@ pub fn greybox_mesh(greybox: &Greybox) -> Mesh<Vertex> {
     }
 }
 
-fn greybox_model(greybox: &Greybox, render_device: &mut RenderDevice, registry: &mut RenderRegistry) -> Model {
-    let albedo = registry.white_texture(render_device);
-    let params = LitParams::new(srgb_to_linear(greybox.color), 0.9);
-    let material = LitMaterial::new(params, albedo, render_device, registry);
-    let mesh = updated(greybox_mesh(greybox), render_device, registry);
-    Model::new(vec![ModelPart { mesh, material }])
-}
-
-pub fn point_light_source(light: &PointLight) -> LightSource {
-    LightSource { color: light.color, intensity: light.intensity, range: light.range, cone: None }
-}
-
-pub fn spot_light_source(light: &SpotLight) -> LightSource {
-    LightSource {
-        color: light.color,
-        intensity: light.intensity,
-        range: light.range,
-        cone: Some(Cone { inner_degrees: light.inner_angle, outer_degrees: light.outer_angle }),
-    }
-}
-
 #[derive(Component)]
 pub struct KebabRenderModule;
 
 impl Module for KebabRenderModule {
     fn module(world: &World) {
+        world.import::<TransformModule>();
         world.import::<RenderRegistryModule>();
+        world.import::<LitMaterialModule>();
 
         world.component::<ModelCache>().add_trait::<flecs::Singleton>();
         world.set(ModelCache::default());
 
-        let models = world.query::<&ModelRef>().without(Model::id()).build();
-        let greyboxes = world.query::<&Greybox>().without(Model::id()).without(ModelRef::id()).build();
-        let points = world.query::<&PointLight>().without(LightSource::id()).build();
-        let spots = world.query::<&SpotLight>().without(LightSource::id()).build();
+        let models = world.query::<&ModelRef>().without(ModelSpawned::id()).build();
+        let greyboxes = world.query::<&Greybox>().without(MeshHandle::<Vertex>::id()).without(ModelRef::id()).build();
 
-        world.system::<(&mut RenderSlot, &mut RenderRegistry, &mut ModelCache)>()
+        world.system_named::<(
+            &RenderSlot,
+            &mut RenderRegistry,
+            &mut ModelCache,
+        )>("Spawn models and greyboxes")
             .kind(Render)
             .each(move |(slot, registry, cache)| {
-                let device = slot.device_mut();
+                let device = slot.device();
 
                 models.each_entity(|entity, model_ref| {
-                    if let Some(model) = cache.get(&model_ref.path, device, registry) {
-                        entity.set(model);
+                    if let Some(pieces) = cache.model(&model_ref.path, device, registry) {
+                        spawn_pieces(&pieces, entity);
                     }
+                    entity.add(ModelSpawned);
                 });
                 greyboxes.each_entity(|entity, greybox| {
-                    entity.set(greybox_model(greybox, device, registry));
-                });
-                points.each_entity(|entity, light| {
-                    entity.set(point_light_source(light));
-                });
-                spots.each_entity(|entity, light| {
-                    entity.set(spot_light_source(light));
+                    let (mesh, material) = cache.greybox(greybox, device, registry);
+                    entity.set(mesh).set(material);
                 });
             });
     }

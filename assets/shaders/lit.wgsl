@@ -14,6 +14,7 @@ struct Light {
     view_proj: mat4x4<f32>,
     sun: vec4<f32>,
     params: vec4<f32>,
+    color: vec4<f32>,
 }
 
 struct PointLight {
@@ -135,7 +136,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     let albedo = (textureSample(albedo_tex, albedo_sampler, input.texcoord) * params.base_color).rgb;
 
     let sun_dir = normalize(light.sun.xyz);
-    let sun_color = vec3<f32>(1.0, 0.95, 0.85) * light.sun.w;
+    let sun_color = light.color.rgb * light.sun.w;
     let n_dot_l = max(dot(n, sun_dir), 0.0);
     let shadow = shadow_factor(world, n);
     let sun = sun_color * n_dot_l * shadow;

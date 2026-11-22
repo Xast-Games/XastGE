@@ -108,7 +108,7 @@ fn register_app<A: UiApp>(world: &World) {
     let roots = world.query::<&UiRoot<A>>().build();
 
     // Immediate systems still run deferred; the view diff needs its writes visible
-    world.system::<()>()
+    world.system_named::<()>(&format!("Update UI app {}", pretty_type_name::pretty_type_name::<A>()))
         .kind(Update)
         .immediate(true)
         .run(move |it| {

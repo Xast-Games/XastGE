@@ -224,7 +224,11 @@ pub(crate) fn register(world: &World) {
     world.component::<ImguiLayer>().add_trait::<flecs::Singleton>();
     world.set(ImguiLayer::new(overlay));
 
-    world.system::<(&mut ImguiLayer, &mut RenderRegistry, &RenderSlot)>()
+    world.system_named::<(
+        &mut ImguiLayer,
+        &mut RenderRegistry,
+        &RenderSlot,
+    )>("Upload ImGui font")
         .kind(Setup)
         .each(|(layer, registry, slot)| layer.upload_font(registry, slot.device()));
 }
