@@ -30,7 +30,7 @@ pub trait Material: ComponentId {
         &self,
         render_device: &RenderDevice,
         registry: &RenderRegistry,
-    ) -> ShaderResource;
+    ) -> &ShaderResource;
 
     fn blend_state() -> BlendState {
         BlendState::ALPHA_BLENDING
@@ -114,6 +114,8 @@ mod draw {
         },
     };
 
+    use pretty_type_name::pretty_type_name;
+
     use super::Material;
 
     pub fn draw_material<M, V>(world: &World)
@@ -122,11 +124,12 @@ mod draw {
         V: Send + Sync + 'static,
     {
         world.import::<RenderModule>();
+        let material = pretty_type_name::<M>();
 
         world.system_named::<(
             &mut RenderRegistry,
             &RenderSlot,
-        )>("Register material")
+        )>(&format!("Register {material}"))
             .kind(Setup)
             .each(|(registry, slot)| {
                 let device = slot.device();
@@ -150,7 +153,7 @@ mod draw {
             &mut RenderSlot,
             &RenderRegistry,
             &Lighting,
-        )>("Draw material")
+        )>(&format!("Draw {material}"))
             .kind(Render)
             .each(move |(slot, registry, lighting)| {
                 let (device, canvas, ctx) = slot.parts_mut();

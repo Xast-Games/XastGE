@@ -5,7 +5,7 @@ use std::{
 };
 
 use flecs_ecs::prelude::*;
-use glam::{UVec3, UVec4, Vec4};
+use glam::{UVec3, Vec4};
 
 use crate::{
     Render,
@@ -22,7 +22,7 @@ use crate::{
 
 use super::{
     builtin::ModelRef,
-    document::{Greybox, GreyboxShape},
+    document::{Greybox, GreyboxColor, GreyboxShape},
 };
 
 #[derive(Component)]
@@ -47,7 +47,7 @@ impl GreyboxKey {
 pub struct ModelCache {
     models: HashMap<PathBuf, Option<Arc<[GltfModelPiece]>>>,
     greybox_meshes: HashMap<GreyboxKey, MeshHandle<Vertex>>,
-    greybox_materials: HashMap<UVec4, LitMaterial>,
+    greybox_materials: HashMap<GreyboxColor, LitMaterial>,
 }
 
 impl ModelCache {
@@ -75,10 +75,10 @@ impl ModelCache {
             .or_insert_with(|| MeshHandle::upload(&greybox_mesh(greybox), render_device, registry));
 
         let material = self.greybox_materials
-            .entry(UVec4::from_array(greybox.color.to_array().map(f32::to_bits)))
+            .entry(greybox.color)
             .or_insert_with(|| {
                 let albedo = registry.white_texture(render_device);
-                let params = LitParams::new(srgb_to_linear(greybox.color), 0.9);
+                let params = LitParams::new(srgb_to_linear(greybox.color.swatch()), 0.9);
                 LitMaterial::new(params, albedo, render_device, registry)
             })
             .clone();

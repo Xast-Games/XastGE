@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use flecs_ecs::macros::Component;
 use glam::Vec3;
 use image::ImageError;
@@ -19,9 +21,10 @@ use super::Material;
 
 #[derive(Debug, Component)]
 pub struct TintedTextureMaterial {
-    pub albedo: TextureHandle,
+    albedo: TextureHandle,
     pub tint: Vec3,
-    pub tint_buffer: BufferHandle,
+    tint_buffer: BufferHandle,
+    resource: OnceLock<ShaderResource>,
 }
 
 impl TintedTextureMaterial {
@@ -42,6 +45,7 @@ impl TintedTextureMaterial {
             albedo,
             tint,
             tint_buffer,
+            resource: OnceLock::new(),
         })
     }
 
@@ -91,16 +95,18 @@ impl Material for TintedTextureMaterial {
         &self, 
         render_device: &RenderDevice,
         registry: &RenderRegistry,
-    ) -> ShaderResource {
-        ShaderResource::builder()
-            .with_texture(
-                registry.get_texture(self.albedo).unwrap(),
-                TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
-            )
-            .with_buffer(registry.get_buffer(self.tint_buffer).unwrap())
-            .build(
-                render_device, 
-                &Self::shader_resource_layout(render_device),
-            )
+    ) -> &ShaderResource {
+        self.resource.get_or_init(|| {
+            ShaderResource::builder()
+                .with_texture(
+                    registry.get_texture(self.albedo).unwrap(),
+                    TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
+                )
+                .with_buffer(registry.get_buffer(self.tint_buffer).unwrap())
+                .build(
+                    render_device, 
+                    &Self::shader_resource_layout(render_device),
+                )
+        })
     }
 }

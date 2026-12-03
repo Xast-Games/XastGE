@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use flecs_ecs::{addons::Module, core::World, core::flecs::Singleton, macros::Component, prelude::*};
 use glam::Vec3;
 use rapier3d::pipeline::{
@@ -56,6 +58,7 @@ pub struct PhysicsDebugLines {
     debug_pipeline: DebugRenderPipeline,
     vertices: Vec<DebugLineVertex>,
     buffer: Option<BufferHandle>,
+    material: PhysicsDebugMaterial,
 }
 
 impl PhysicsDebugLines {
@@ -67,6 +70,7 @@ impl PhysicsDebugLines {
             ),
             vertices: Vec::new(),
             buffer: None,
+            material: PhysicsDebugMaterial::default(),
         }
     }
 
@@ -111,8 +115,10 @@ impl Drawable for PhysicsDebugLines {
     }
 }
 
-#[derive(Debug, Component)]
-pub struct PhysicsDebugMaterial;
+#[derive(Debug, Default, Component)]
+pub struct PhysicsDebugMaterial {
+    resource: OnceLock<ShaderResource>,
+}
 
 impl Material for PhysicsDebugMaterial {
     fn shader() -> ShaderModuleDescriptor<'static> {
@@ -133,9 +139,11 @@ impl Material for PhysicsDebugMaterial {
         &self,
         render_device: &RenderDevice,
         _registry: &RenderRegistry,
-    ) -> ShaderResource {
-        ShaderResource::builder()
-            .build(render_device, &Self::shader_resource_layout(render_device))
+    ) -> &ShaderResource {
+        self.resource.get_or_init(|| {
+            ShaderResource::builder()
+                .build(render_device, &Self::shader_resource_layout(render_device))
+        })
     }
 
     fn topology() -> PrimitiveTopology {
@@ -220,7 +228,7 @@ impl Module for PhysicsRenderDebugModule {
                         drawable: Some(&*debug_lines),
                         instance_data: Some(&GlobalTransform::default()),
                         global_shader_resources: &[cam_buffer.resource()],
-                        material: &PhysicsDebugMaterial,
+                        material: &debug_lines.material,
                     });
                 });
             });

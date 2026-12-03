@@ -13,7 +13,7 @@ pub use builtin::{
     PREFAB_REF, MODEL_REF, COLLIDER_BOX, COLLIDER_SPHERE, TRIGGER, NO_VOLUME, POINT_LIGHT, DIR_LIGHT, SPOT_LIGHT, SNAP_DISTANCE,
     PLAYER_START,
 };
-pub use document::{ArchetypeInstance, Greybox, GreyboxShape, KebabNode, KebabScene, SceneError};
+pub use document::{ArchetypeInstance, Greybox, GreyboxColor, GreyboxShape, KebabNode, KebabScene, SceneError};
 #[cfg(feature = "app")]
 pub use render::{KebabRenderModule, ModelCache, ModelSpawned, greybox_mesh, srgb_to_linear};
 pub use terrain::{TERRAIN_NOISE, TERRAIN_PEAK, TERRAIN_PLATEAU, TERRAIN_RIDGE, TERRAIN_VALLEY};

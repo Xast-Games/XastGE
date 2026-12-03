@@ -1,6 +1,9 @@
 use flecs_ecs::macros::Component;
 use glam::Vec3;
-use rapier3d::pipeline::{DebugRenderBackend, DebugRenderPipeline};
+use rapier3d::control::{EffectiveCharacterMovement, KinematicCharacterController};
+use rapier3d::geometry::Shape;
+use rapier3d::math::Pose;
+use rapier3d::pipeline::{DebugRenderBackend, DebugRenderPipeline, QueryFilter};
 use rapier3d::prelude::{CCDSolver, ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodySet, ColliderSet, DefaultBroadPhase, NarrowPhase, PhysicsPipeline};
 
 use crate::physics::components::{Collider, RigidBody};
@@ -71,6 +74,14 @@ impl PhysicsHandler {
         self.rigid_bodies.get_mut(rigid_body.handle)
     }
 
+    pub fn body_count(&self) -> usize {
+        self.rigid_bodies.len()
+    }
+
+    pub fn collider_count(&self) -> usize {
+        self.colliders.len()
+    }
+
     pub fn get_collider(&self, collider: Collider) -> Option<&ColliderInstance> {
         self.colliders.get(collider.handle)
     }
@@ -116,7 +127,25 @@ impl PhysicsHandler {
         debug_pipeline.render_colliders(backend, &self.rigid_bodies, &self.colliders);
     }
 
-    pub fn step(&mut self) {
+    pub fn move_character(
+        &self,
+        controller: &KinematicCharacterController,
+        shape: &dyn Shape,
+        center: Vec3,
+        desired: Vec3,
+        dt: f32,
+    ) -> EffectiveCharacterMovement {
+        let queries = self.broad_phase.as_query_pipeline(
+            self.narrow_phase.query_dispatcher(),
+            &self.rigid_bodies,
+            &self.colliders,
+            QueryFilter::default(),
+        );
+        controller.move_shape(dt, &queries, shape, &Pose::from_translation(center), desired, |_| {})
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        self.integration_parameters.dt = dt;
         self.pipeline.step(
             self.gravity,
             &self.integration_parameters,

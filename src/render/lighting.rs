@@ -280,6 +280,8 @@ mod module {
         },
     };
 
+    use pretty_type_name::pretty_type_name;
+
     use super::*;
 
     #[derive(Component)]
@@ -374,13 +376,14 @@ mod module {
         world.import::<LightingModule>();
 
         let casters = world.query::<(&MeshHandle<V>, &M, &GlobalTransform)>().build();
+        let name = format!("Cast {} shadows", pretty_type_name::<M>());
         let mut pipeline = None;
 
         world.system_named::<(
             &mut RenderSlot,
             &RenderRegistry,
             &Lighting,
-        )>("Cast shadows")
+        )>(&name)
             .kind(RenderShadows)
             .each(move |(slot, registry, lighting)| {
                 if !lighting.casts_shadows() {

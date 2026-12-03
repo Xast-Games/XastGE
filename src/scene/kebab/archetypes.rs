@@ -11,6 +11,14 @@ use serde::de::DeserializeOwned;
 
 use crate::math::{GlobalTransform, Transform, TransformModule};
 
+#[cfg(feature = "physics")]
+use crate::{
+    mesh::Mesh,
+    physics::components::{ColliderDescriptor, ColliderKind, ColliderMeshType, RigidBodyDescriptor, RigidBodyKind},
+};
+
+#[cfg(feature = "physics")]
+use super::document::{Greybox, GreyboxShape};
 use super::{
     builtin::{self, KebabNodeInfo, KebabSceneRoot, NO_VOLUME, PREFAB_REF},
     document::{ArchetypeInstance, KebabNode, KebabScene},
@@ -178,8 +186,13 @@ impl Spawner<'_> {
                 .child_of(parent)
                 .set(local(node))
                 .set(KebabNodeInfo { id: node.id.clone(), name: node.name.clone() });
+            if let Some(issue) = &node.greybox_issue {
+                self.issue(scene, node, issue.clone());
+            }
             if let Some(greybox) = node.greybox.filter(|_| node.archetype(NO_VOLUME).is_none()) {
                 entity.set(greybox);
+                #[cfg(feature = "physics")]
+                solid(entity, &greybox, GlobalTransform(root * node.world).scale());
             }
             if let Some(id) = &node.id {
                 ids.insert(id.clone(), entity.id());
@@ -259,4 +272,23 @@ pub fn spawn_scene(world: &World, scene: &KebabScene, root: Transform) -> SpawnR
     world.entity_from_id(root_entity).set(SceneIssues(spawner.issues.clone()));
 
     SpawnReport { root: root_entity, entities: spawner.entities, issues: spawner.issues }
+}
+
+#[cfg(feature = "physics")]
+fn solid(entity: EntityView<'_>, greybox: &Greybox, scale: f32) {
+    let size = greybox.size * scale;
+    let kind = match greybox.shape {
+        GreyboxShape::Box => {
+            let half = size * 0.5;
+            ColliderKind::Cuboid { width: half.x, height: half.y, depth: half.z }
+        }
+        GreyboxShape::Sphere if size.x == size.y && size.y == size.z => ColliderKind::Ball { radius: size.x * 0.5 },
+        GreyboxShape::Sphere => {
+            entity.set(Mesh::ellipsoid(size, 16, 12));
+            ColliderKind::Mesh { mesh_type: ColliderMeshType::Convex }
+        }
+    };
+    entity
+        .set(ColliderDescriptor { kind })
+        .set(RigidBodyDescriptor { kind: RigidBodyKind::Static });
 }

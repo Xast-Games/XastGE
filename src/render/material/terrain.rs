@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use flecs_ecs::macros::Component;
 use image::ImageError;
 
@@ -77,6 +79,7 @@ impl TerrainTextures {
 pub struct TerrainMaterial {
     palette_buffer: BufferHandle,
     textures: TerrainTextures,
+    resource: OnceLock<ShaderResource>,
 }
 
 impl TerrainMaterial {
@@ -90,7 +93,7 @@ impl TerrainMaterial {
             .new_buffer::<TerrainPalette>(render_device, 1, BufferUsages::UNIFORM)
             .and_then_mut(registry, |b| b.fill(render_device, 0, std::slice::from_ref(palette)));
 
-        TerrainMaterial { palette_buffer, textures }
+        TerrainMaterial { palette_buffer, textures, resource: OnceLock::new() }
     }
 
     pub fn release(&self, registry: &mut RenderRegistry) {
@@ -127,16 +130,18 @@ impl Material for TerrainMaterial {
         &self,
         render_device: &RenderDevice,
         registry: &RenderRegistry,
-    ) -> ShaderResource {
-        let usage = TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER;
-        ShaderResource::builder()
-            .with_buffer(registry.get_buffer(self.palette_buffer).unwrap())
-            .with_texture(registry.get_texture(self.textures.albedo).unwrap(), usage)
-            .with_texture(registry.get_texture(self.textures.normal).unwrap(), usage)
-            .build(
-                render_device,
-                &Self::shader_resource_layout(render_device),
-            )
+    ) -> &ShaderResource {
+        self.resource.get_or_init(|| {
+            let usage = TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER;
+            ShaderResource::builder()
+                .with_buffer(registry.get_buffer(self.palette_buffer).unwrap())
+                .with_texture(registry.get_texture(self.textures.albedo).unwrap(), usage)
+                .with_texture(registry.get_texture(self.textures.normal).unwrap(), usage)
+                .build(
+                    render_device,
+                    &Self::shader_resource_layout(render_device),
+                )
+        })
     }
 }
 

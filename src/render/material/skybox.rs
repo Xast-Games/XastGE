@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use flecs_ecs::macros::Component;
 
 use crate::{
@@ -16,12 +18,13 @@ use super::Material;
 
 #[derive(Debug, Clone, Component)]
 pub struct SkyboxMaterial {
-    pub cubemap: TextureHandle,
+    cubemap: TextureHandle,
+    resource: OnceLock<ShaderResource>,
 }
 
 impl SkyboxMaterial {
     pub fn new(cubemap: TextureHandle) -> Self {
-        Self { cubemap }
+        Self { cubemap, resource: OnceLock::new() }
     }
 }
 
@@ -52,16 +55,18 @@ impl Material for SkyboxMaterial {
         &self,
         render_device: &RenderDevice,
         registry: &RenderRegistry,
-    ) -> ShaderResource {
-        ShaderResource::builder()
-            .with_texture(
-                registry.get_texture(self.cubemap).unwrap(),
-                TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
-            )
-            .build(
-                render_device,
-                &Self::shader_resource_layout(render_device),
-            )
+    ) -> &ShaderResource {
+        self.resource.get_or_init(|| {
+            ShaderResource::builder()
+                .with_texture(
+                    registry.get_texture(self.cubemap).unwrap(),
+                    TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
+                )
+                .build(
+                    render_device,
+                    &Self::shader_resource_layout(render_device),
+                )
+        })
     }
 
     fn depth_write_enabled() -> bool {

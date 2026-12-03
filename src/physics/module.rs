@@ -1,9 +1,14 @@
 use flecs_ecs::{core::flecs::Singleton, prelude::*};
-use glam::Mat4;
-use rapier3d::{dynamics::RigidBodyBuilder, geometry::ColliderBuilder};
+use glam::{Mat4, Vec3};
+use rapier3d::{
+    control::{CharacterAutostep, KinematicCharacterController},
+    dynamics::RigidBodyBuilder,
+    geometry::{Capsule, ColliderBuilder},
+};
 
 use crate::{
     Update, math::{GlobalTransform, Transform, TransformModule}, mesh::{Mesh, Vertex}, physics::{
+        character::{Character, CharacterInput, CharacterState},
         components::{ColliderDescriptor, ColliderKind, ColliderMeshType, RigidBody, RigidBodyDescriptor, RigidBodyKind}, handler::PhysicsHandler,
     },
 };
@@ -35,14 +40,14 @@ impl<const DEBUG: bool> Module for PhysicsModule<DEBUG> {
                 rb_builder.set_translation(translation, false);
                 rb_builder.set_rotation(rotation, false);
                 
-                let rb = handler.new_rigid_body(rb_builder);
+                e.remove(ColliderDescriptor::id());
+                e.remove(RigidBodyDescriptor::id());
+
                 let Some(col_builder) = collider_builder_helper(col_desc.clone(), mesh) else {
                     return;
                 };
+                let rb = handler.new_rigid_body(rb_builder);
                 let col = handler.new_collider(col_builder, rb);
-                
-                e.remove(ColliderDescriptor::id());
-                e.remove(RigidBodyDescriptor::id());
 
                 e.set(rb);
                 e.set(col);
@@ -51,7 +56,7 @@ impl<const DEBUG: bool> Module for PhysicsModule<DEBUG> {
         // Run physics pipeline
         world.system_named::<&mut PhysicsHandler>("Step physics")
             .kind(Update)
-            .each(PhysicsHandler::step);
+            .each_iter(|it, _, handler| handler.step(it.delta_time()));
 
         // Synchronize physics
         world.system_named::<(
@@ -75,6 +80,45 @@ impl<const DEBUG: bool> Module for PhysicsModule<DEBUG> {
                 let (_, rotation, translation) = local.to_scale_rotation_translation();
                 t.translation = translation;
                 t.rotation = rotation;
+            });
+
+        let w = world.clone();
+        world.observer_named::<flecs::OnRemove, &RigidBody>("Remove physics bodies")
+            .each(move |body| {
+                w.try_get::<&mut PhysicsHandler>(|handler| {
+                    handler.remove_rigid_body(*body);
+                });
+            });
+
+        let controller = KinematicCharacterController {
+            autostep: Some(CharacterAutostep::default()),
+            ..Default::default()
+        };
+        world.system_named::<(
+            &PhysicsHandler,
+            &Character,
+            &CharacterInput,
+            &mut CharacterState,
+            &mut Transform,
+        )>("Move characters")
+            .kind(Update)
+            .each_iter(move |it, _, (handler, character, input, state, transform)| {
+                let dt = it.delta_time();
+                if state.grounded && input.jump {
+                    state.vertical_speed = character.jump_speed();
+                }
+                state.vertical_speed -= character.gravity * dt;
+
+                let shape = Capsule::new_y((character.height * 0.5 - character.radius).max(0.0), character.radius);
+                let center = transform.translation + Vec3::Y * character.height * 0.5;
+                let desired = (input.walk + Vec3::Y * state.vertical_speed) * dt;
+                let movement = handler.move_character(&controller, &shape, center, desired, dt);
+
+                transform.translation += movement.translation;
+                state.grounded = movement.grounded;
+                if state.grounded && state.vertical_speed < 0.0 {
+                    state.vertical_speed = 0.0;
+                }
             });
 
         if DEBUG {

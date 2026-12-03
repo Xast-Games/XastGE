@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use bytemuck::{Pod, Zeroable};
 use flecs_ecs::macros::Component;
 use glam::Vec4;
@@ -47,6 +49,7 @@ impl Default for LitParams {
 pub struct LitMaterial {
     params: BufferHandle,
     albedo: TextureHandle,
+    resource: OnceLock<ShaderResource>,
 }
 
 impl LitMaterial {
@@ -60,7 +63,7 @@ impl LitMaterial {
             .new_buffer::<LitParams>(render_device, 1, BufferUsages::UNIFORM)
             .and_then_mut(registry, |b| b.fill(render_device, 0, std::slice::from_ref(&params)));
 
-        LitMaterial { params: buffer, albedo }
+        LitMaterial { params: buffer, albedo, resource: OnceLock::new() }
     }
 
     pub fn write(&self, params: &LitParams, render_device: &RenderDevice, registry: &RenderRegistry) {
@@ -105,14 +108,16 @@ impl Material for LitMaterial {
             .build(render_device)
     }
 
-    fn shader_resource(&self, render_device: &RenderDevice, registry: &RenderRegistry) -> ShaderResource {
-        ShaderResource::builder()
-            .with_buffer(registry.get_buffer(self.params).unwrap())
-            .with_texture(
-                registry.get_texture(self.albedo).unwrap(),
-                TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
-            )
-            .build(render_device, &Self::shader_resource_layout(render_device))
+    fn shader_resource(&self, render_device: &RenderDevice, registry: &RenderRegistry) -> &ShaderResource {
+        self.resource.get_or_init(|| {
+            ShaderResource::builder()
+                .with_buffer(registry.get_buffer(self.params).unwrap())
+                .with_texture(
+                    registry.get_texture(self.albedo).unwrap(),
+                    TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
+                )
+                .build(render_device, &Self::shader_resource_layout(render_device))
+        })
     }
 
     fn blend_state() -> BlendState {

@@ -42,11 +42,63 @@ pub enum GreyboxShape {
 pub struct Greybox {
     pub shape: GreyboxShape,
     pub size: Vec3,
-    pub color: Vec4,
+    pub color: GreyboxColor,
 }
 
-impl Greybox {
-    pub const DEFAULT_COLOR: Vec4 = Vec4::new(168.0 / 255.0, 170.0 / 255.0, 176.0 / 255.0, 1.0);
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum GreyboxColor {
+    Dark,
+    Light,
+    Green,
+    #[default]
+    Orange,
+    Purple,
+    Red,
+}
+
+impl GreyboxColor {
+    pub const ALL: [GreyboxColor; 6] = [
+        GreyboxColor::Dark,
+        GreyboxColor::Light,
+        GreyboxColor::Green,
+        GreyboxColor::Orange,
+        GreyboxColor::Purple,
+        GreyboxColor::Red,
+    ];
+
+    pub fn from_name(name: &str) -> Option<GreyboxColor> {
+        GreyboxColor::ALL.into_iter().find(|color| color.name() == name)
+    }
+
+    pub fn nearest(rgb: Vec3) -> GreyboxColor {
+        GreyboxColor::ALL
+            .into_iter()
+            .min_by(|a, b| a.swatch().truncate().distance_squared(rgb).total_cmp(&b.swatch().truncate().distance_squared(rgb)))
+            .unwrap_or_default()
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GreyboxColor::Dark => "dark",
+            GreyboxColor::Light => "light",
+            GreyboxColor::Green => "green",
+            GreyboxColor::Orange => "orange",
+            GreyboxColor::Purple => "purple",
+            GreyboxColor::Red => "red",
+        }
+    }
+
+    pub fn swatch(self) -> Vec4 {
+        let [r, g, b] = match self {
+            GreyboxColor::Dark => [51, 51, 53],
+            GreyboxColor::Light => [211, 214, 217],
+            GreyboxColor::Green => [27, 217, 119],
+            GreyboxColor::Orange => [255, 140, 0],
+            GreyboxColor::Purple => [157, 34, 250],
+            GreyboxColor::Red => [255, 0, 56],
+        };
+        Vec4::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +112,7 @@ pub struct KebabNode {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     pub greybox: Option<Greybox>,
+    pub greybox_issue: Option<String>,
     pub archetypes: Vec<ArchetypeInstance>,
 }
 
@@ -115,20 +168,29 @@ fn numbers<const N: usize>(value: Option<&Value>, fallback: [f32; N]) -> Option<
     Some(out)
 }
 
-fn greybox(kebab: &Value) -> Option<Greybox> {
-    let json = kebab.get("greybox")?.as_object()?;
-    let shape = match json.get("shape").and_then(Value::as_str)? {
-        "box" => GreyboxShape::Box,
-        "sphere" => GreyboxShape::Sphere,
-        _ => return None,
+fn greybox(kebab: &Value) -> Result<Option<Greybox>, String> {
+    let Some(json) = kebab.get("greybox") else {
+        return Ok(None);
     };
-    let size = numbers(json.get("size"), [1.0; 3])?;
-    let color = numbers(json.get("color"), Greybox::DEFAULT_COLOR.to_array())?;
-    Some(Greybox {
-        shape,
-        size: Vec3::from_array(size),
-        color: Vec4::from_array(color).clamp(Vec4::ZERO, Vec4::ONE),
-    })
+    let json = json.as_object().ok_or("greybox is not an object")?;
+    let shape = match json.get("shape").and_then(Value::as_str) {
+        Some("box") => GreyboxShape::Box,
+        Some("sphere") => GreyboxShape::Sphere,
+        other => return Err(format!("greybox shape {other:?} is not `box` or `sphere`")),
+    };
+    let size = numbers(json.get("size"), [1.0; 3]).ok_or("greybox size must be 3 numbers")?;
+    let color = match json.get("color") {
+        None => GreyboxColor::default(),
+        Some(Value::String(name)) => GreyboxColor::from_name(name).ok_or_else(|| {
+            let names: Vec<&str> = GreyboxColor::ALL.iter().map(|color| color.name()).collect();
+            format!("greybox color `{name}` is not one of {}", names.join(", "))
+        })?,
+        Some(rgba) => {
+            let rgba = numbers(Some(rgba), [0.0; 4]).ok_or("greybox color must be a name or 4 numbers")?;
+            GreyboxColor::nearest(Vec4::from_array(rgba).truncate())
+        }
+    };
+    Ok(Some(Greybox { shape, size: Vec3::from_array(size), color }))
 }
 
 impl Reader<'_> {
@@ -201,10 +263,15 @@ impl Reader<'_> {
             world: Mat4::IDENTITY,
             parent,
             children: Vec::new(),
-            greybox: greybox(&kebab),
+            greybox: None,
+            greybox_issue: None,
             archetypes: self.archetypes(&kebab, index)?,
         };
         node.world = parent_world * node.local();
+        match greybox(&kebab) {
+            Ok(greybox) => node.greybox = greybox,
+            Err(issue) => node.greybox_issue = Some(issue),
+        }
 
         let world = node.world;
         let slot = self.nodes.len();

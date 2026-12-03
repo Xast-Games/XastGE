@@ -133,8 +133,26 @@ fn greybox_is_read_and_malformed_ones_are_dropped() {
 
     assert_eq!(greybox.shape, GreyboxShape::Box);
     assert_eq!(greybox.size, Vec3::new(2.0, 1.0, 3.0));
-    assert_eq!(greybox.color, Vec4::new(168.0 / 255.0, 170.0 / 255.0, 176.0 / 255.0, 1.0));
+    assert_eq!(greybox.color, GreyboxColor::Orange);
+    assert!(scene.nodes[0].greybox_issue.is_none());
     assert!(scene.nodes[1].greybox.is_none());
+    assert!(scene.nodes[1].greybox_issue.as_deref().is_some_and(|issue| issue.contains("size")));
+
+    let report = spawn_scene(&world(), &scene, Transform::default());
+    assert!(report.issues.iter().any(|issue| issue.node == "b" && issue.message.contains("size")));
+}
+
+#[test]
+fn greybox_colors_use_the_editor_names() {
+    let colored = |color: Value| {
+        let mut node = kebab("a", json!([]));
+        node["extras"]["kebab"]["greybox"] = json!({ "shape": "box", "size": [1.0, 1.0, 1.0], "pattern": 3, "color": color });
+        scene(json!([0]), json!([node])).nodes[0].greybox.map(|g| g.color)
+    };
+
+    assert_eq!(colored(json!("purple")), Some(GreyboxColor::Purple));
+    assert_eq!(colored(json!([0.1, 0.8, 0.45, 1.0])), Some(GreyboxColor::Green));
+    assert_eq!(colored(json!("teal")), None);
 }
 
 #[test]
@@ -572,7 +590,7 @@ fn greybox_colors_are_linearized_and_meshes_match_the_shape() {
     assert!((linear.z - 1.0).abs() < 1e-6);
     assert_eq!(linear.w, 0.7);
 
-    let cube = Greybox { shape: GreyboxShape::Box, size: Vec3::new(2.0, 3.0, 4.0), color: Greybox::DEFAULT_COLOR };
+    let cube = Greybox { shape: GreyboxShape::Box, size: Vec3::new(2.0, 3.0, 4.0), color: GreyboxColor::Dark };
     assert_eq!(greybox_mesh(&cube).vertices.len(), 24);
     let ball = Greybox { shape: GreyboxShape::Sphere, ..cube };
     assert!(greybox_mesh(&ball).vertices.len() > 24);

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use flecs_ecs::macros::Component;
 use glam::Vec3;
 
@@ -21,6 +23,7 @@ pub struct ColorMaterial {
     color: Color,
     color_buffer: BufferHandle,
     dirty: bool,
+    resource: OnceLock<ShaderResource>,
 }
 
 impl ColorMaterial {
@@ -37,6 +40,7 @@ impl ColorMaterial {
             color,
             color_buffer,
             dirty: false,
+            resource: OnceLock::new(),
         }
     }
 
@@ -105,12 +109,14 @@ impl Material for ColorMaterial {
         &self, 
         render_device: &RenderDevice,
         registry: &RenderRegistry,
-    ) -> ShaderResource {
-        ShaderResource::builder()
-            .with_buffer(registry.get_buffer(self.color_buffer).unwrap())
-            .build(
-                render_device, 
-                &Self::shader_resource_layout(render_device),
-            )
+    ) -> &ShaderResource {
+        self.resource.get_or_init(|| {
+            ShaderResource::builder()
+                .with_buffer(registry.get_buffer(self.color_buffer).unwrap())
+                .build(
+                    render_device, 
+                    &Self::shader_resource_layout(render_device),
+                )
+        })
     }
 }
