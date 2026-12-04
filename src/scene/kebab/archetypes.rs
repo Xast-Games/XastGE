@@ -22,6 +22,7 @@ use super::document::{Greybox, GreyboxShape};
 use super::{
     builtin::{self, KebabNodeInfo, KebabSceneRoot, NO_VOLUME, PREFAB_REF},
     document::{ArchetypeInstance, KebabNode, KebabScene},
+    surfaces::{self, SceneSurfaces, SurfaceLibrary},
     value::ArchetypeError,
 };
 
@@ -38,6 +39,8 @@ pub struct SpawnContext<'a> {
     root: Mat4,
     /// Node id to spawned entity, for nodes of this scene only.
     entities: &'a HashMap<String, Entity>,
+    /// Surfaces of the project the scene belongs to.
+    pub surfaces: &'a SurfaceLibrary,
 }
 
 impl SpawnContext<'_> {
@@ -164,6 +167,7 @@ fn local(node: &KebabNode) -> Transform {
 struct Spawner<'w> {
     world: &'w World,
     archetypes: Archetypes,
+    surfaces: Arc<SurfaceLibrary>,
     stack: Vec<PathBuf>,
     entities: Vec<Entity>,
     issues: Vec<SpawnIssue>,
@@ -189,10 +193,17 @@ impl Spawner<'_> {
             if let Some(issue) = &node.greybox_issue {
                 self.issue(scene, node, issue.clone());
             }
-            if let Some(greybox) = node.greybox.filter(|_| node.archetype(NO_VOLUME).is_none()) {
-                entity.set(greybox);
+            let unknown: Vec<String> = surfaces::referenced(node)
+                .into_iter()
+                .filter(|id| self.surfaces.get(id).is_none())
+                .collect();
+            for id in unknown {
+                self.issue(scene, node, format!("unknown surface `{id}`"));
+            }
+            if let Some(greybox) = node.greybox.as_ref().filter(|_| node.archetype(NO_VOLUME).is_none()) {
+                entity.set(greybox.clone());
                 #[cfg(feature = "physics")]
-                solid(entity, &greybox, GlobalTransform(root * node.world).scale());
+                solid(entity, greybox, GlobalTransform(root * node.world).scale());
             }
             if let Some(id) = &node.id {
                 ids.insert(id.clone(), entity.id());
@@ -201,6 +212,7 @@ impl Spawner<'_> {
             self.entities.push(entity.id());
         }
 
+        let library = self.surfaces.clone();
         for (index, node) in scene.nodes.iter().enumerate() {
             let context = SpawnContext {
                 scene,
@@ -209,6 +221,7 @@ impl Spawner<'_> {
                 global: GlobalTransform(root * node.world),
                 root,
                 entities: &ids,
+                surfaces: &library,
             };
 
             for instance in &node.archetypes {
@@ -259,14 +272,25 @@ impl Spawner<'_> {
 
 pub fn spawn_scene(world: &World, scene: &KebabScene, root: Transform) -> SpawnReport {
     let archetypes = world.try_cloned::<&Archetypes>().unwrap_or_else(Archetypes::with_builtins);
-    let root_entity = world.entity().set(root).set(KebabSceneRoot { path: scene.path.clone() }).id();
+    let mut issues = Vec::new();
+    let surfaces = Arc::new(SurfaceLibrary::for_scene(&scene.path).unwrap_or_else(|message| {
+        issues.push(SpawnIssue { scene: scene.path.clone(), node: String::new(), message });
+        SurfaceLibrary::default()
+    }));
+    let root_entity = world
+        .entity()
+        .set(root)
+        .set(KebabSceneRoot { path: scene.path.clone() })
+        .set(SceneSurfaces(surfaces.clone()))
+        .id();
 
     let mut spawner = Spawner {
         world,
         archetypes,
+        surfaces,
         stack: vec![canonical(&scene.path)],
         entities: Vec::new(),
-        issues: Vec::new(),
+        issues,
     };
     spawner.spawn(scene, root.to_matrix(), root_entity);
     world.entity_from_id(root_entity).set(SceneIssues(spawner.issues.clone()));

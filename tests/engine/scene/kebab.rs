@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use flecs_ecs::prelude::*;
-use glam::{Quat, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use serde::Deserialize;
 use serde_json::{Value, json};
 #[cfg(feature = "physics")]
@@ -129,7 +129,7 @@ fn greybox_is_read_and_malformed_ones_are_dropped() {
     broken["extras"]["kebab"]["greybox"] = json!({ "shape": "box", "size": [2.0, 1.0] });
 
     let scene = scene(json!([0, 1]), json!([boxed, broken]));
-    let greybox = scene.nodes[0].greybox.expect("greybox is read");
+    let greybox = scene.nodes[0].greybox.clone().expect("greybox is read");
 
     assert_eq!(greybox.shape, GreyboxShape::Box);
     assert_eq!(greybox.size, Vec3::new(2.0, 1.0, 3.0));
@@ -147,7 +147,7 @@ fn greybox_colors_use_the_editor_names() {
     let colored = |color: Value| {
         let mut node = kebab("a", json!([]));
         node["extras"]["kebab"]["greybox"] = json!({ "shape": "box", "size": [1.0, 1.0, 1.0], "pattern": 3, "color": color });
-        scene(json!([0]), json!([node])).nodes[0].greybox.map(|g| g.color)
+        scene(json!([0]), json!([node])).nodes[0].greybox.as_ref().map(|g| g.color)
     };
 
     assert_eq!(colored(json!("purple")), Some(GreyboxColor::Purple));
@@ -590,8 +590,132 @@ fn greybox_colors_are_linearized_and_meshes_match_the_shape() {
     assert!((linear.z - 1.0).abs() < 1e-6);
     assert_eq!(linear.w, 0.7);
 
-    let cube = Greybox { shape: GreyboxShape::Box, size: Vec3::new(2.0, 3.0, 4.0), color: GreyboxColor::Dark };
+    let cube = boxed(Vec3::new(2.0, 3.0, 4.0));
     assert_eq!(greybox_mesh(&cube).vertices.len(), 24);
+    assert_eq!(greybox_faces_mesh(&cube, [true, false, false, false, true, false]).vertices.len(), 8);
     let ball = Greybox { shape: GreyboxShape::Sphere, ..cube };
     assert!(greybox_mesh(&ball).vertices.len() > 24);
+}
+
+#[cfg(feature = "app")]
+#[test]
+fn greybox_faces_are_grouped_by_their_look() {
+    let (library, rooms) = surface_setup();
+    let mut wall = boxed(Vec3::splat(2.0));
+    wall.surface = Some("brick".to_owned());
+    wall.faces[GreyboxFace::PosX as usize] = Some("plaster".to_owned());
+
+    let looks = greybox_looks(&wall, &GlobalTransform::default(), &rooms, &library);
+
+    assert_eq!(looks.len(), 3);
+    let faces_of = |id: &str| looks.iter().find(|(look, _)| *look == GreyboxLook::Surface(id.to_owned())).map(|(_, faces)| *faces);
+    assert_eq!(faces_of("plaster"), Some([true, false, false, false, false, false]));
+    assert_eq!(faces_of("wallpaper"), Some([false, false, false, false, true, false]));
+    assert_eq!(faces_of("brick"), Some([false, true, true, true, false, true]));
+}
+
+fn boxed(size: Vec3) -> Greybox {
+    Greybox {
+        shape:   GreyboxShape::Box,
+        size,
+        color:   GreyboxColor::Dark,
+        surface: None,
+        faces:   Default::default(),
+    }
+}
+
+fn surface_setup() -> (SurfaceLibrary, Vec<(Room, GlobalTransform)>) {
+    let surface = |id: &str| json!({ "id": id, "tile": [1.0, 1.0], "color": format!("{id}.jpg") });
+    let text = json!({
+        "version": 1,
+        "surfaces": [surface("brick"), surface("plaster"), surface("wallpaper"), surface("parquet")],
+    })
+    .to_string();
+    let library = SurfaceLibrary::parse(&text, std::path::Path::new("assets")).expect("surfaces parse");
+
+    let room = Room {
+        size:    Vec3::splat(4.0),
+        walls:   Some("wallpaper".to_owned()),
+        floor:   Some("parquet".to_owned()),
+        ceiling: None,
+    };
+    (library, vec![(room, GlobalTransform(Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0))))])
+}
+
+#[test]
+fn surface_library_resolves_paths_under_the_asset_root() {
+    let text = r#"{ "version": 1, "surfaces": [
+        { "id": "plaster", "name": "Old plaster", "tile": [2.0, 1.5], "color": "surfaces/plaster/color.jpg",
+          "normal": "surfaces/plaster/normal.jpg" }
+    ] }"#;
+    let library = SurfaceLibrary::parse(text, std::path::Path::new("assets")).expect("surfaces parse");
+    let plaster = library.get("plaster").expect("plaster is listed");
+
+    assert_eq!(plaster.name, "Old plaster");
+    assert_eq!(plaster.tile, Vec2::new(2.0, 1.5));
+    assert_eq!(plaster.color, PathBuf::from("assets/surfaces/plaster/color.jpg"));
+    assert_eq!(plaster.normal, Some(PathBuf::from("assets/surfaces/plaster/normal.jpg")));
+    assert_eq!(plaster.roughness, None);
+    assert!(library.get("brick").is_none());
+}
+
+#[test]
+fn greybox_surfaces_and_faces_are_read() {
+    let mut node = kebab("a", json!([]));
+    node["extras"]["kebab"]["greybox"] = json!({ "shape": "box", "surface": "brick", "faces": { "+z": "plaster", "-x": "" } });
+    let mut bad = kebab("b", json!([]));
+    bad["extras"]["kebab"]["greybox"] = json!({ "shape": "box", "faces": { "+w": "plaster" } });
+
+    let scene = scene(json!([0, 1]), json!([node, bad]));
+    let greybox = scene.nodes[0].greybox.as_ref().expect("greybox is read");
+
+    assert_eq!(greybox.surface.as_deref(), Some("brick"));
+    assert_eq!(greybox.face_surface(GreyboxFace::PosZ), Some("plaster"));
+    assert_eq!(greybox.face_surface(GreyboxFace::NegX), None);
+    assert!(scene.nodes[1].greybox_issue.as_deref().is_some_and(|issue| issue.contains("+w")));
+}
+
+#[test]
+fn faces_take_their_own_surface_then_the_room_then_the_box() {
+    let (library, rooms) = surface_setup();
+    let mut wall = boxed(Vec3::splat(2.0));
+    wall.surface = Some("brick".to_owned());
+    wall.faces[GreyboxFace::PosX as usize] = Some("plaster".to_owned());
+    wall.faces[GreyboxFace::NegX as usize] = Some("missing".to_owned());
+    let at = GlobalTransform::default();
+
+    assert_eq!(face_surface(&wall, GreyboxFace::PosX, &at, &rooms, &library), Some("plaster"));
+    assert_eq!(face_surface(&wall, GreyboxFace::PosZ, &at, &rooms, &library), Some("wallpaper"));
+    assert_eq!(face_surface(&wall, GreyboxFace::NegZ, &at, &rooms, &library), Some("brick"));
+    assert_eq!(face_surface(&wall, GreyboxFace::NegX, &at, &rooms, &library), Some("brick"));
+
+    let mut slab = boxed(Vec3::new(4.0, 0.5, 4.0));
+    slab.surface = Some("brick".to_owned());
+    let below = GlobalTransform(Mat4::from_translation(Vec3::new(0.0, -2.0, 3.0)));
+    assert_eq!(face_surface(&slab, GreyboxFace::PosY, &below, &rooms, &library), Some("parquet"));
+    assert_eq!(face_surface(&slab, GreyboxFace::NegY, &below, &rooms, &library), Some("brick"));
+}
+
+#[test]
+fn rooms_take_their_volume_from_the_greybox_and_unknown_surfaces_are_reported() {
+    let mut hall = node(
+        "hall",
+        [0.0; 3],
+        json!([
+            { "id": "room", "params": { "walls": "plaster", "floor": "", "ceiling": "" } },
+            { "id": "no_volume", "params": {} }
+        ]),
+    );
+    hall["extras"]["kebab"]["greybox"] = json!({ "shape": "box", "size": [6.0, 3.0, 4.0] });
+    let mut wall = node("wall", [0.0; 3], json!([]));
+    wall["extras"]["kebab"]["greybox"] = json!({ "shape": "box", "surface": "brick" });
+
+    let world = world();
+    let report = spawn_scene(&world, &scene(json!([0, 1]), json!([hall, wall])), Transform::default());
+
+    let room = world.entity_from_id(report.entities[0]).cloned::<&Room>();
+    assert_eq!(room.size, Vec3::new(6.0, 3.0, 4.0));
+    assert_eq!(room.walls, None);
+    assert!(report.issues.iter().any(|issue| issue.node == "hall" && issue.message.contains("unknown surface `plaster`")));
+    assert!(report.issues.iter().any(|issue| issue.node == "wall" && issue.message.contains("unknown surface `brick`")));
 }

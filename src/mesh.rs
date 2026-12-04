@@ -185,6 +185,10 @@ impl Mesh<Vertex> {
     }
 
     pub fn cuboid(size: Vec3) -> Self {
+        Mesh::cuboid_faces(size, [true; 6])
+    }
+
+    pub fn cuboid_faces(size: Vec3, included: [bool; 6]) -> Self {
         let half = size * 0.5;
         let faces = [
             (Vec3::X,     Vec3::NEG_Z, Vec3::Y),
@@ -198,7 +202,7 @@ impl Mesh<Vertex> {
 
         let mut vertices = Vec::with_capacity(24);
         let mut indices = Vec::with_capacity(36);
-        for (normal, u, v) in faces {
+        for ((normal, u, v), _) in faces.into_iter().zip(included).filter(|(_, included)| *included) {
             let base = vertices.len() as u32;
             for (a, b, s, t) in corners {
                 vertices.push(Vertex {

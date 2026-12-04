@@ -38,11 +38,66 @@ pub enum GreyboxShape {
     Sphere,
 }
 
-#[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[derive(Component, Debug, Clone, PartialEq)]
 pub struct Greybox {
     pub shape: GreyboxShape,
     pub size: Vec3,
     pub color: GreyboxColor,
+    pub surface: Option<String>,
+    pub faces: [Option<String>; 6],
+}
+
+impl Greybox {
+    pub fn face_surface(&self, face: GreyboxFace) -> Option<&str> {
+        self.faces[face as usize].as_deref()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GreyboxFace {
+    PosX,
+    NegX,
+    PosY,
+    NegY,
+    PosZ,
+    NegZ,
+}
+
+impl GreyboxFace {
+    pub const ALL: [GreyboxFace; 6] = [
+        GreyboxFace::PosX,
+        GreyboxFace::NegX,
+        GreyboxFace::PosY,
+        GreyboxFace::NegY,
+        GreyboxFace::PosZ,
+        GreyboxFace::NegZ,
+    ];
+
+    pub fn from_name(name: &str) -> Option<GreyboxFace> {
+        GreyboxFace::ALL.into_iter().find(|face| face.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GreyboxFace::PosX => "+x",
+            GreyboxFace::NegX => "-x",
+            GreyboxFace::PosY => "+y",
+            GreyboxFace::NegY => "-y",
+            GreyboxFace::PosZ => "+z",
+            GreyboxFace::NegZ => "-z",
+        }
+    }
+
+    pub fn normal(self) -> Vec3 {
+        match self {
+            GreyboxFace::PosX => Vec3::X,
+            GreyboxFace::NegX => Vec3::NEG_X,
+            GreyboxFace::PosY => Vec3::Y,
+            GreyboxFace::NegY => Vec3::NEG_Y,
+            GreyboxFace::PosZ => Vec3::Z,
+            GreyboxFace::NegZ => Vec3::NEG_Z,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -190,7 +245,22 @@ fn greybox(kebab: &Value) -> Result<Option<Greybox>, String> {
             GreyboxColor::nearest(Vec4::from_array(rgba).truncate())
         }
     };
-    Ok(Some(Greybox { shape, size: Vec3::from_array(size), color }))
+    let surface = match json.get("surface") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) => (!id.is_empty()).then(|| id.clone()),
+        Some(other) => return Err(format!("greybox surface {other} is not a string")),
+    };
+    let mut faces: [Option<String>; 6] = Default::default();
+    if let Some(map) = json.get("faces") {
+        let map = map.as_object().ok_or("greybox faces is not an object")?;
+        for (key, value) in map {
+            let face = GreyboxFace::from_name(key)
+                .ok_or_else(|| format!("greybox face `{key}` is not one of +x, -x, +y, -y, +z, -z"))?;
+            let id = value.as_str().ok_or_else(|| format!("greybox face `{key}` must name a surface"))?;
+            faces[face as usize] = (!id.is_empty()).then(|| id.to_owned());
+        }
+    }
+    Ok(Some(Greybox { shape, size: Vec3::from_array(size), color, surface, faces }))
 }
 
 impl Reader<'_> {

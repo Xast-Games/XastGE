@@ -44,6 +44,7 @@ pub struct RenderRegistry {
     fonts: SlotMap<FontHandle, FontData>,
     placeholder_texture: TextureHandle,
     white_texture: TextureHandle,
+    flat_normal_texture: TextureHandle,
 }
 
 impl RenderRegistry {
@@ -173,6 +174,20 @@ impl RenderRegistry {
         }
 
         self.white_texture
+    }
+
+    pub fn flat_normal_texture(&mut self, render_device: &RenderDevice) -> TextureHandle {
+        if self.flat_normal_texture.is_null() {
+            let image = image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 128, 255, 255]));
+            let descriptor = TextureDescriptor {
+                label: "Flat normal".to_owned(),
+                format: TextureFormat::Rgba8Unorm,
+                ..Default::default()
+            };
+            self.flat_normal_texture = self.upload_texture(render_device, &image, descriptor);
+        }
+
+        self.flat_normal_texture
     }
 
     pub fn new_texture_2d(

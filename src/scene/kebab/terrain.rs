@@ -87,7 +87,7 @@ fn is_linked_to(scene: &KebabScene, index: usize, archetype: &str) -> bool {
 }
 
 pub(super) fn footprint(context: &SpawnContext<'_>, archetype: &str) -> Result<Footprint, ArchetypeError> {
-    let Some(greybox) = context.node.greybox else {
+    let Some(greybox) = &context.node.greybox else {
         return Err(ArchetypeError::Invalid(format!("{archetype} needs a greybox box or sphere as its footprint")));
     };
     let size = greybox.size * context.global.scale();

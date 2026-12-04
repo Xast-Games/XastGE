@@ -10,6 +10,7 @@ use crate::light::{Cone, LightSource, Sunlight};
 
 use super::{
     archetypes::Archetypes,
+    surfaces,
     terrain,
     value::{ArchetypeError, color, vec3},
     world,
@@ -114,6 +115,7 @@ pub(crate) fn register(archetypes: &mut Archetypes) {
         .ignore(SNAP_DISTANCE);
 
     colliders(archetypes);
+    surfaces::register(archetypes);
     terrain::register(archetypes);
     world::register(archetypes);
 }

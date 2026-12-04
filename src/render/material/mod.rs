@@ -9,7 +9,7 @@ pub mod terrain;
 pub mod tinted;
 
 pub use color::ColorMaterial;
-pub use lit::{LitMaterial, LitParams};
+pub use lit::{LitMaps, LitMaterial, LitParams};
 pub use skybox::SkyboxMaterial;
 pub use terrain::{TerrainMaterial, TerrainTextureError, TerrainTextures};
 pub use tinted::TintedTextureMaterial;

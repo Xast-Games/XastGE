@@ -2,7 +2,7 @@ struct Params {
     base_color: vec4<f32>,
     roughness: f32,
     specular: f32,
-    padding: vec2<f32>,
+    tile: vec2<f32>,
 }
 
 struct CameraUniform {
@@ -35,6 +35,12 @@ struct Lights {
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var albedo_tex: texture_2d<f32>;
 @group(0) @binding(2) var albedo_sampler: sampler;
+@group(0) @binding(3) var normal_tex: texture_2d<f32>;
+@group(0) @binding(4) var normal_sampler: sampler;
+@group(0) @binding(5) var roughness_tex: texture_2d<f32>;
+@group(0) @binding(6) var roughness_sampler: sampler;
+@group(0) @binding(7) var occlusion_tex: texture_2d<f32>;
+@group(0) @binding(8) var occlusion_sampler: sampler;
 @group(1) @binding(0) var<uniform> cam_uniform: CameraUniform;
 @group(2) @binding(0) var<uniform> light: Light;
 @group(2) @binding(1) var<uniform> lights: Lights;
@@ -53,6 +59,8 @@ struct VertexOutput {
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) texcoord: vec2<f32>,
+    @location(3) tangent: vec3<f32>,
+    @location(4) bitangent: vec3<f32>,
 }
 
 @vertex
@@ -63,6 +71,16 @@ fn vertex(input: VertexInput) -> VertexOutput {
     out.world = world.xyz;
     out.normal = (transform * vec4<f32>(input.normal, 0.0)).xyz;
     out.texcoord = input.texcoord;
+
+    let local = abs(input.normal);
+    let normal = normalize(out.normal);
+    if local.y > local.x && local.y > local.z {
+        out.tangent = normalize((transform * vec4<f32>(1.0, 0.0, 0.0, 0.0)).xyz);
+        out.bitangent = cross(normal, out.tangent);
+    } else {
+        out.bitangent = normalize((transform * vec4<f32>(0.0, 1.0, 0.0, 0.0)).xyz);
+        out.tangent = cross(out.bitangent, normal);
+    }
     out.clip_position = cam_uniform.view_proj * world;
 
     return out;
@@ -95,15 +113,15 @@ fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
     return lit / 9.0;
 }
 
-fn blinn(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>) -> f32 {
+fn blinn(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, roughness: f32) -> f32 {
     let h = normalize(l + v);
-    let alpha = params.roughness * params.roughness;
+    let alpha = roughness * roughness;
     let shininess = clamp(2.0 / max(alpha * alpha, 1e-4) - 2.0, 1.0, 2048.0);
     let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(h, v), 0.0), 5.0);
     return pow(max(dot(n, h), 0.0), shininess) * (shininess + 8.0) / 25.13 * fresnel * params.specular;
 }
 
-fn local_light(index: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
+fn local_light(index: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, roughness: f32) -> vec3<f32> {
     let item = lights.items[index];
     let offset = item.position.xyz - world;
     let dist = length(offset);
@@ -123,17 +141,31 @@ fn local_light(index: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo:
 
     let n_dot_l = max(dot(n, l), 0.0);
     let radiance = item.color.rgb * item.color.w * attenuation;
-    return radiance * n_dot_l * (albedo + vec3<f32>(blinn(n, l, v)));
+    return radiance * n_dot_l * (albedo + vec3<f32>(blinn(n, l, v, roughness)));
 }
 
 @fragment
 fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let world = input.world;
-    let facing = normalize(input.normal);
-    let n = select(-facing, facing, front);
+    let facing = select(-1.0, 1.0, front);
+    let surface = normalize(input.normal) * facing;
     let v = normalize(cam_uniform.position - world);
 
-    let albedo = (textureSample(albedo_tex, albedo_sampler, input.texcoord) * params.base_color).rgb;
+    let tiled = params.tile.x > 0.0 && params.tile.y > 0.0;
+    var uv = input.texcoord;
+    if tiled {
+        uv = vec2<f32>(dot(world, input.tangent), -dot(world, input.bitangent)) / params.tile;
+    }
+
+    var n = surface;
+    if tiled {
+        let mapped = textureSample(normal_tex, normal_sampler, uv).xyz * 2.0 - 1.0;
+        n = normalize(input.tangent * mapped.x + input.bitangent * mapped.y + surface * mapped.z);
+    }
+
+    let albedo = (textureSample(albedo_tex, albedo_sampler, uv) * params.base_color).rgb;
+    let roughness = clamp(textureSample(roughness_tex, roughness_sampler, uv).r * params.roughness, 0.05, 1.0);
+    let occlusion = textureSample(occlusion_tex, occlusion_sampler, uv).r;
 
     let sun_dir = normalize(light.sun.xyz);
     let sun_color = light.color.rgb * light.sun.w;
@@ -141,13 +173,13 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     let shadow = shadow_factor(world, n);
     let sun = sun_color * n_dot_l * shadow;
 
-    let ambient = mix(lights.ground.rgb, lights.sky.rgb, n.y * 0.5 + 0.5) * lights.sky.w;
+    let ambient = mix(lights.ground.rgb, lights.sky.rgb, n.y * 0.5 + 0.5) * lights.sky.w * occlusion;
 
-    var color = albedo * (sun * 0.9 + ambient) + sun * blinn(n, sun_dir, v);
+    var color = albedo * (sun * 0.9 + ambient) + sun * blinn(n, sun_dir, v, roughness);
 
     let count = min(lights.count.x, 32u);
     for (var i = 0u; i < count; i = i + 1u) {
-        color = color + local_light(i, world, n, v, albedo);
+        color = color + local_light(i, world, n, v, albedo, roughness);
     }
 
     let view_distance = length(world - cam_uniform.position);
