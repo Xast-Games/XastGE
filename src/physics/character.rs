@@ -7,6 +7,7 @@ pub struct Character {
     pub height: f32,
     pub gravity: f32,
     pub jump_height: f32,
+    pub step_height: f32,
 }
 
 impl Character {

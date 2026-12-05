@@ -1,7 +1,7 @@
 use flecs_ecs::{core::flecs::Singleton, prelude::*};
 use glam::{Mat4, Vec3};
 use rapier3d::{
-    control::{CharacterAutostep, KinematicCharacterController},
+    control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
     dynamics::RigidBodyBuilder,
     geometry::{Capsule, ColliderBuilder},
 };
@@ -90,10 +90,6 @@ impl<const DEBUG: bool> Module for PhysicsModule<DEBUG> {
                 });
             });
 
-        let controller = KinematicCharacterController {
-            autostep: Some(CharacterAutostep::default()),
-            ..Default::default()
-        };
         world.system_named::<(
             &PhysicsHandler,
             &Character,
@@ -109,6 +105,15 @@ impl<const DEBUG: bool> Module for PhysicsModule<DEBUG> {
                 }
                 state.vertical_speed -= character.gravity * dt;
 
+                let controller = KinematicCharacterController {
+                    autostep: Some(CharacterAutostep {
+                        max_height:             CharacterLength::Absolute(character.step_height),
+                        min_width:              CharacterLength::Absolute(character.radius * 0.5),
+                        include_dynamic_bodies: false,
+                    }),
+                    snap_to_ground: Some(CharacterLength::Absolute(character.step_height)),
+                    ..Default::default()
+                };
                 let shape = Capsule::new_y((character.height * 0.5 - character.radius).max(0.0), character.radius);
                 let center = transform.translation + Vec3::Y * character.height * 0.5;
                 let desired = (input.walk + Vec3::Y * state.vertical_speed) * dt;
