@@ -3,7 +3,7 @@
 
 use bitflags::bitflags;
 use glam::UVec2;
-use image::{ImageBuffer, Pixel, RgbaImage, imageops::FilterType};
+use image::{ImageBuffer, Pixel, Rgba, Rgba32FImage, RgbaImage, imageops::FilterType};
 use slotmap::new_key_type;
 use wgpu::TextureViewDimension;
 use crate::render::registry::RenderRegistry;
@@ -67,7 +67,8 @@ pub struct TextureDescriptor {
     /// Number of mip levels for the texture.
     pub mip_level_count: u32,
     pub view_dimension: TextureViewDimension,
-    pub address_mode: wgpu::AddressMode,
+    pub address_mode_u: wgpu::AddressMode,
+    pub address_mode_v: wgpu::AddressMode,
     pub mipmap_filter: wgpu::FilterMode,
     pub anisotropy: u16,
     /// A human-readable label for debugging purposes. Displayed, when
@@ -87,7 +88,8 @@ impl Default for TextureDescriptor {
             view_dimension: TextureViewDimension::D2,
             format: Texture::DEFAULT_FORMAT,
             mip_level_count: 1,
-            address_mode: wgpu::AddressMode::ClampToEdge,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
             mipmap_filter: wgpu::FilterMode::Nearest,
             anisotropy: 1,
             label: "Unnamed Texture".to_string(),
@@ -172,9 +174,9 @@ impl Texture {
 
         let sampler = render_device.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(format!("{} Texture Sampler", descriptor.label).as_str()),
-            address_mode_u: descriptor.address_mode,
-            address_mode_v: descriptor.address_mode,
-            address_mode_w: descriptor.address_mode,
+            address_mode_u: descriptor.address_mode_u,
+            address_mode_v: descriptor.address_mode_v,
+            address_mode_w: descriptor.address_mode_u,
             mag_filter: descriptor.filter,
             min_filter: descriptor.filter,
             mipmap_filter: descriptor.mipmap_filter,
@@ -291,15 +293,45 @@ impl Texture {
     }
 }
 
-pub fn mip_chain(image: &RgbaImage) -> Vec<RgbaImage> {
+pub fn mip_chain(image: &RgbaImage, srgb: bool) -> Vec<RgbaImage> {
     let mut levels = vec![image.clone()];
+    let mut linear = srgb.then(|| decode_srgb(image));
     while let Some(last) = levels.last() {
         if last.width() <= 1 && last.height() <= 1 {
             break;
         }
         let (w, h) = ((last.width() / 2).max(1), (last.height() / 2).max(1));
-        let next = image::imageops::resize(last, w, h, FilterType::Triangle);
+        let next = match &mut linear {
+            Some(linear) => {
+                *linear = image::imageops::resize(&*linear, w, h, FilterType::Triangle);
+                encode_srgb(linear)
+            }
+            None => image::imageops::resize(last, w, h, FilterType::Triangle),
+        };
         levels.push(next);
     }
     levels
+}
+
+fn decode_srgb(image: &RgbaImage) -> Rgba32FImage {
+    let decode = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    Rgba32FImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0;
+        Rgba([decode(r), decode(g), decode(b), a as f32 / 255.0])
+    })
+}
+
+fn encode_srgb(image: &Rgba32FImage) -> RgbaImage {
+    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let encode = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        byte(if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 })
+    };
+    RgbaImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0;
+        Rgba([encode(r), encode(g), encode(b), byte(a)])
+    })
 }

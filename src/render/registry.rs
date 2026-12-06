@@ -196,7 +196,7 @@ impl RenderRegistry {
         image: &image::RgbaImage,
         mut descriptor: TextureDescriptor,
     ) -> TextureHandle {
-        let chain = mip_chain(image);
+        let chain = mip_chain(image, descriptor.format.is_srgb());
 
         descriptor.width = image.width();
         descriptor.height = image.height();
@@ -241,7 +241,8 @@ impl RenderRegistry {
             return None;
         }
 
-        let chains: Vec<Vec<image::RgbaImage>> = layers.iter().map(mip_chain).collect();
+        let srgb = descriptor.format.is_srgb();
+        let chains: Vec<Vec<image::RgbaImage>> = layers.iter().map(|layer| mip_chain(layer, srgb)).collect();
 
         descriptor.width = width;
         descriptor.height = height;

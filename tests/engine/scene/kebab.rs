@@ -641,7 +641,7 @@ fn walls_under_a_trim_split_into_an_anchored_body_and_a_fitted_band() {
             band: SideBand { bottom: -2.0, top: 1.5, v_bottom: 3.5, v_top: 0.0 },
         })
     );
-    assert_eq!(bands[1].look, GreyboxLook::Anchored("plaster".to_owned()));
+    assert_eq!(bands[1].look, GreyboxLook::Trim("plaster".to_owned()));
     assert_eq!(
         bands[1].part,
         GreyboxPart::Band(WallBand {

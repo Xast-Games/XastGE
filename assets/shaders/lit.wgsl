@@ -32,6 +32,8 @@ struct Lights {
     items: array<PointLight, 32>,
 }
 
+const OCCLUSION_FLOOR: f32 = 0.2;
+
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var albedo_tex: texture_2d<f32>;
 @group(0) @binding(2) var albedo_sampler: sampler;
@@ -168,7 +170,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
 
     let albedo = (textureSample(albedo_tex, albedo_sampler, uv) * params.base_color).rgb;
     let roughness = clamp(textureSample(roughness_tex, roughness_sampler, uv).r * params.roughness, 0.05, 1.0);
-    let occlusion = textureSample(occlusion_tex, occlusion_sampler, uv).r;
+    let occlusion = mix(OCCLUSION_FLOOR, 1.0, textureSample(occlusion_tex, occlusion_sampler, uv).r);
 
     let sun_dir = normalize(light.sun.xyz);
     let sun_color = light.color.rgb * light.sun.w;

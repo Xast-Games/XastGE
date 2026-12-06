@@ -178,7 +178,8 @@ fn texture_descriptor() -> TextureDescriptor {
         label: "Model".to_owned(),
         filter: FilterMode::Linear,
         mipmap_filter: FilterMode::Linear,
-        address_mode: AddressMode::Repeat,
+        address_mode_u: AddressMode::Repeat,
+        address_mode_v: AddressMode::Repeat,
         anisotropy: 8,
         ..Default::default()
     }

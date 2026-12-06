@@ -14,22 +14,23 @@ use crate::{
 pub struct WorldDefinition {
     pub name: String,
     pub scene: PathBuf,
-    pub terrain: TerrainSettings,
+    pub terrain: Option<TerrainSettings>,
     pub reload: bool,
 }
 
 impl WorldDefinition {
-    pub fn new(
-        name: impl Into<String>, 
-        scene: impl Into<PathBuf>, 
-        terrain: TerrainSettings,
-    ) -> WorldDefinition {
-        WorldDefinition { 
-            name: name.into(), 
-            scene: scene.into(), 
-            terrain, 
-            reload: true,
+    pub fn new(name: impl Into<String>, scene: impl Into<PathBuf>) -> WorldDefinition {
+        WorldDefinition {
+            name:    name.into(),
+            scene:   scene.into(),
+            terrain: None,
+            reload:  true,
         }
+    }
+
+    pub fn with_terrain(mut self, terrain: TerrainSettings) -> WorldDefinition {
+        self.terrain = Some(terrain);
+        self
     }
 }
 
@@ -72,9 +73,11 @@ impl Module for WorldModule {
 }
 
 fn load(world: &World, definition: &WorldDefinition) {
-    world.entity()
-        .set(definition.terrain.clone())
-        .add(WorldPart);
+    if let Some(terrain) = &definition.terrain {
+        world.entity()
+            .set(terrain.clone())
+            .add(WorldPart);
+    }
 
     match KebabScene::load(&definition.scene) {
         Ok(scene) => {

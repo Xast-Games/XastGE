@@ -26,16 +26,16 @@ pub const SHADOW_RESOLUTION: u32 = 2048;
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ShadowSettings {
     pub extent: f32,
-    pub bias: f32,
-    pub normal_offset: f32,
+    pub depth_bias: f32,
+    pub normal_offset_texels: f32,
 }
 
 impl Default for ShadowSettings {
     fn default() -> Self {
         ShadowSettings {
-            extent:        3000.0,
-            bias:          0.0015,
-            normal_offset: 2.0,
+            extent:               150.0,
+            depth_bias:           0.1,
+            normal_offset_texels: 1.5,
         }
     }
 }
@@ -89,7 +89,12 @@ impl SunUniform {
         SunUniform {
             view_proj: proj * view,
             sun:       dir.extend(sun.strength),
-            params:    Vec4::new(1.0 / resolution, shadows.bias, shadows.normal_offset, if sun.shadows { 1.0 } else { 0.0 }),
+            params:    Vec4::new(
+                1.0 / resolution,
+                shadows.depth_bias / (2.0 * reach),
+                shadows.normal_offset_texels * texel,
+                if sun.shadows { 1.0 } else { 0.0 },
+            ),
             color:     sun.color.extend(1.0),
         }
     }

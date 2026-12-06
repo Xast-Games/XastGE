@@ -56,6 +56,7 @@ pub enum GreyboxLook {
     Prototype(GreyboxColor),
     Surface(String),
     Anchored(String),
+    Trim(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -126,13 +127,19 @@ impl ModelCache {
                 }
                 GreyboxLook::Surface(id) => {
                     let surface = library.get(id)?;
-                    surface_material(surface, surface.tile, render_device, registry)
+                    surface_material(surface, surface.tile, AddressMode::Repeat, render_device, registry)
                         .inspect_err(|e| log::warn!("Surface `{id}`: {e}"))
                         .ok()
                 }
                 GreyboxLook::Anchored(id) => {
                     let surface = library.get(id)?;
-                    surface_material(surface, Vec2::new(surface.tile.x, 0.0), render_device, registry)
+                    surface_material(surface, Vec2::new(surface.tile.x, 0.0), AddressMode::Repeat, render_device, registry)
+                        .inspect_err(|e| log::warn!("Surface `{id}`: {e}"))
+                        .ok()
+                }
+                GreyboxLook::Trim(id) => {
+                    let surface = library.get(id)?;
+                    surface_material(surface, Vec2::new(surface.tile.x, 0.0), AddressMode::ClampToEdge, render_device, registry)
                         .inspect_err(|e| log::warn!("Surface `{id}`: {e}"))
                         .ok()
                 }
@@ -251,7 +258,7 @@ fn trimmed_face(
     let bottom = split.max(-half);
     let v = |local: f32| (trim.top - world_y(local)) / trim.height;
     pieces.push(GreyboxPiece {
-        look: GreyboxLook::Anchored(trim.surface.to_owned()),
+        look: GreyboxLook::Trim(trim.surface.to_owned()),
         part: GreyboxPart::Band(WallBand {
             face,
             band: SideBand { bottom, top: half, v_bottom: v(bottom), v_top: v(half) },
@@ -340,12 +347,18 @@ fn library_of(entity: EntityView<'_>) -> Option<Arc<SurfaceLibrary>> {
     None
 }
 
-fn surface_material(surface: &Surface, tile: Vec2, render_device: &RenderDevice, registry: &mut RenderRegistry) -> Result<LitMaterial, String> {
+fn surface_material(
+    surface: &Surface,
+    tile: Vec2,
+    rows: AddressMode,
+    render_device: &RenderDevice,
+    registry: &mut RenderRegistry,
+) -> Result<LitMaterial, String> {
     let mut load = |path: &Path, format: TextureFormat| -> Result<TextureHandle, String> {
         let image = image::open(path)
             .map_err(|e| format!("cannot load `{}`: {e}", path.display()))?
             .to_rgba8();
-        Ok(registry.new_texture_2d(render_device, &image, surface_texture(format)))
+        Ok(registry.new_texture_2d(render_device, &image, surface_texture(format, rows)))
     };
 
     let albedo = load(&surface.color, Texture::DEFAULT_FORMAT)?;
@@ -364,14 +377,15 @@ fn surface_material(surface: &Surface, tile: Vec2, render_device: &RenderDevice,
     Ok(LitMaterial::with_maps(params, maps, render_device, registry))
 }
 
-fn surface_texture(format: TextureFormat) -> TextureDescriptor {
+fn surface_texture(format: TextureFormat, rows: AddressMode) -> TextureDescriptor {
     TextureDescriptor {
-        label:         "Surface".to_owned(),
+        label:          "Surface".to_owned(),
         format,
-        filter:        FilterMode::Linear,
-        mipmap_filter: FilterMode::Linear,
-        address_mode:  AddressMode::Repeat,
-        anisotropy:    8,
+        filter:         FilterMode::Linear,
+        mipmap_filter:  FilterMode::Linear,
+        address_mode_u: AddressMode::Repeat,
+        address_mode_v: rows,
+        anisotropy:     8,
         ..Default::default()
     }
 }

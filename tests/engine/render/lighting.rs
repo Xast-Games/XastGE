@@ -104,6 +104,20 @@ fn points_toward_the_sun_are_closer_to_the_light() {
 }
 
 #[test]
+fn shadow_offsets_are_measured_in_the_world() {
+    let direction = Vec3::new(0.45, 0.8, 0.3).normalize();
+    let settings = ShadowSettings::default();
+    let u = SunUniform::new(&sun(), &facing(direction), &settings, Vec3::ZERO);
+
+    let ground = project(&u, Vec3::ZERO);
+    let lifted = project(&u, direction * settings.depth_bias);
+    assert!(((ground.z - lifted.z) - u.params.y).abs() < 1e-6, "{} vs {}", ground.z - lifted.z, u.params.y);
+
+    let texel = 2.0 * settings.extent / SHADOW_RESOLUTION as f32;
+    assert!((u.params.z - settings.normal_offset_texels * texel).abs() < 1e-6);
+}
+
+#[test]
 fn snapping_keeps_the_focus_within_one_texel() {
     let placement = facing(Vec3::new(0.45, 0.8, 0.3));
     let texel_ndc = 2.0 / SHADOW_RESOLUTION as f32;
