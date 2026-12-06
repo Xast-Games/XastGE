@@ -152,6 +152,23 @@ impl<V: Send + Sync + 'static> Mesh<V> {
     }
 }
 
+const CUBOID_FACES: [[Vec3; 3]; 6] = [
+    [Vec3::X,     Vec3::NEG_Z, Vec3::Y],
+    [Vec3::NEG_X, Vec3::Z,     Vec3::Y],
+    [Vec3::Y,     Vec3::X,     Vec3::NEG_Z],
+    [Vec3::NEG_Y, Vec3::X,     Vec3::Z],
+    [Vec3::Z,     Vec3::X,     Vec3::Y],
+    [Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y],
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SideBand {
+    pub bottom: f32,
+    pub top: f32,
+    pub v_bottom: f32,
+    pub v_top: f32,
+}
+
 impl Mesh<Vertex> {
     pub fn plane(size: f32, cells: u32) -> Self {
         let cells = cells.max(1);
@@ -190,19 +207,11 @@ impl Mesh<Vertex> {
 
     pub fn cuboid_faces(size: Vec3, included: [bool; 6]) -> Self {
         let half = size * 0.5;
-        let faces = [
-            (Vec3::X,     Vec3::NEG_Z, Vec3::Y),
-            (Vec3::NEG_X, Vec3::Z,     Vec3::Y),
-            (Vec3::Y,     Vec3::X,     Vec3::NEG_Z),
-            (Vec3::NEG_Y, Vec3::X,     Vec3::Z),
-            (Vec3::Z,     Vec3::X,     Vec3::Y),
-            (Vec3::NEG_Z, Vec3::NEG_X, Vec3::Y),
-        ];
         let corners = [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)];
 
         let mut vertices = Vec::with_capacity(24);
         let mut indices = Vec::with_capacity(36);
-        for ((normal, u, v), _) in faces.into_iter().zip(included).filter(|(_, included)| *included) {
+        for ([normal, u, v], _) in CUBOID_FACES.into_iter().zip(included).filter(|(_, included)| *included) {
             let base = vertices.len() as u32;
             for (a, b, s, t) in corners {
                 vertices.push(Vertex {
@@ -215,6 +224,26 @@ impl Mesh<Vertex> {
         }
 
         Mesh::new(vertices, indices)
+    }
+
+    pub fn cuboid_side_band(size: Vec3, face: usize, band: SideBand) -> Self {
+        let [normal, u, _] = CUBOID_FACES[face];
+        let half = size * 0.5;
+        let corners = [
+            (-1.0, band.bottom, 0.0, band.v_bottom),
+            (1.0,  band.bottom, 1.0, band.v_bottom),
+            (1.0,  band.top,    1.0, band.v_top),
+            (-1.0, band.top,    0.0, band.v_top),
+        ];
+        let vertices = corners
+            .into_iter()
+            .map(|(a, y, s, t)| Vertex {
+                position: (normal + u * a) * half + Vec3::Y * y,
+                normal,
+                texcoord: Vec2::new(s, t),
+            })
+            .collect();
+        Mesh::new(vertices, vec![0, 1, 2, 0, 2, 3])
     }
 
     pub fn ellipsoid(size: Vec3, segments: u32, rings: u32) -> Self {

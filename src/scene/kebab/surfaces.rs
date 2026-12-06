@@ -94,6 +94,16 @@ pub struct Room {
     pub walls: Option<String>,
     pub floor: Option<String>,
     pub ceiling: Option<String>,
+    pub trim: Option<String>,
+    pub trim_height: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Trim<'a> {
+    pub surface: &'a str,
+    pub walls: Option<&'a str>,
+    pub top: f32,
+    pub height: f32,
 }
 
 impl Room {
@@ -107,9 +117,9 @@ impl Room {
     }
 
     pub fn surface_facing(&self, normal: Vec3) -> Option<&str> {
-        let part = if normal.y > 0.7 {
+        let part = if normal.y > WALL_LIMIT {
             &self.floor
-        } else if normal.y < -0.7 {
+        } else if normal.y < -WALL_LIMIT {
             &self.ceiling
         } else {
             &self.walls
@@ -131,19 +141,55 @@ pub fn face_surface<'a>(
         return Some(id);
     }
 
-    let matrix = placement.matrix();
-    let normal = matrix.transform_vector3(face.normal()).normalize_or_zero();
-    let center = matrix.transform_point3(face.normal() * greybox.size * 0.5);
-    let probe = center + normal * ROOM_PROBE;
-    let room = rooms
-        .iter()
-        .filter(|(room, at)| room.contains(at, probe))
-        .min_by(|(a, at_a), (b, at_b)| a.volume(at_a).total_cmp(&b.volume(at_b)));
+    let normal = world_normal(face, placement);
+    let room = enclosing_room(greybox, face, placement, rooms);
     if let Some(id) = room.and_then(|(room, _)| room.surface_facing(normal)).filter(known) {
         return Some(id);
     }
 
     greybox.surface.as_deref().filter(known)
+}
+
+pub fn face_trim<'a>(
+    greybox: &Greybox,
+    face: GreyboxFace,
+    placement: &GlobalTransform,
+    rooms: &'a [(Room, GlobalTransform)],
+    library: &SurfaceLibrary,
+) -> Option<Trim<'a>> {
+    let known = |id: &&str| library.get(id).is_some();
+    if greybox.face_surface(face).filter(known).is_some() || world_normal(face, placement).y.abs() > WALL_LIMIT {
+        return None;
+    }
+    let (room, at) = enclosing_room(greybox, face, placement, rooms)?;
+    let surface = room.trim.as_deref().filter(known)?;
+    if !(room.trim_height > 0.0) {
+        return None;
+    }
+    Some(Trim {
+        surface,
+        walls:  room.walls.as_deref().filter(known),
+        top:    at.matrix().transform_point3(Vec3::Y * room.size.y * 0.5).y,
+        height: room.trim_height,
+    })
+}
+
+fn world_normal(face: GreyboxFace, placement: &GlobalTransform) -> Vec3 {
+    placement.matrix().transform_vector3(face.normal()).normalize_or_zero()
+}
+
+fn enclosing_room<'a>(
+    greybox: &Greybox,
+    face: GreyboxFace,
+    placement: &GlobalTransform,
+    rooms: &'a [(Room, GlobalTransform)],
+) -> Option<&'a (Room, GlobalTransform)> {
+    let center = placement.matrix().transform_point3(face.normal() * greybox.size * 0.5);
+    let probe = center + world_normal(face, placement) * ROOM_PROBE;
+    rooms
+        .iter()
+        .filter(|(room, at)| room.contains(at, probe))
+        .min_by(|(a, at_a), (b, at_b)| a.volume(at_a).total_cmp(&b.volume(at_b)))
 }
 
 pub(crate) fn register(archetypes: &mut Archetypes) {
@@ -154,10 +200,12 @@ pub(crate) fn register(archetypes: &mut Archetypes) {
         };
         let known = |id: &str| context.surfaces.get(id).map(|surface| surface.id.clone());
         entity.set(Room {
-            size:    greybox.size,
-            walls:   known(&params.walls),
-            floor:   known(&params.floor),
-            ceiling: known(&params.ceiling),
+            size:        greybox.size,
+            walls:       known(&params.walls),
+            floor:       known(&params.floor),
+            ceiling:     known(&params.ceiling),
+            trim:        known(&params.trim),
+            trim_height: params.trim_height.max(0.0),
         });
         Ok(())
     });
@@ -183,15 +231,20 @@ pub(crate) struct RoomParams {
     pub floor: String,
     #[serde(default)]
     pub ceiling: String,
+    #[serde(default)]
+    pub trim: String,
+    #[serde(default)]
+    pub trim_height: f32,
 }
 
 impl RoomParams {
-    pub fn ids(&self) -> [&str; 3] {
-        [&self.walls, &self.floor, &self.ceiling]
+    pub fn ids(&self) -> [&str; 4] {
+        [&self.walls, &self.floor, &self.ceiling, &self.trim]
     }
 }
 
 const ROOM_PROBE: f32 = 0.05;
+const WALL_LIMIT: f32 = 0.7;
 
 #[derive(Deserialize)]
 struct ProjectFile {

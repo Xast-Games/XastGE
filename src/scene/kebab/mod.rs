@@ -15,10 +15,11 @@ pub use builtin::{
     PLAYER_START,
 };
 pub use document::{ArchetypeInstance, Greybox, GreyboxColor, GreyboxFace, GreyboxShape, KebabNode, KebabScene, SceneError};
-pub use surfaces::{ROOM, Room, SceneSurfaces, Surface, SurfaceLibrary, face_surface};
+pub use surfaces::{ROOM, Room, SceneSurfaces, Surface, SurfaceLibrary, Trim, face_surface, face_trim};
 #[cfg(feature = "app")]
 pub use render::{
-    GreyboxLook, GreyboxSpawned, KebabRenderModule, ModelCache, ModelSpawned, greybox_faces_mesh, greybox_looks, greybox_mesh,
+    GreyboxLook, GreyboxPart, GreyboxPiece, GreyboxSpawned, KebabRenderModule, ModelCache, ModelSpawned, WallBand, band_mesh,
+    greybox_faces_mesh, greybox_mesh, greybox_pieces,
     srgb_to_linear,
 };
 pub use terrain::{TERRAIN_NOISE, TERRAIN_PEAK, TERRAIN_PLATEAU, TERRAIN_RIDGE, TERRAIN_VALLEY};

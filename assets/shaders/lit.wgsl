@@ -151,10 +151,13 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     let surface = normalize(input.normal) * facing;
     let v = normalize(cam_uniform.position - world);
 
-    let tiled = params.tile.x > 0.0 && params.tile.y > 0.0;
+    let tiled = params.tile.x > 0.0;
     var uv = input.texcoord;
     if tiled {
-        uv = vec2<f32>(dot(world, input.tangent), -dot(world, input.bitangent)) / params.tile;
+        uv.x = dot(world, input.tangent) / params.tile.x;
+        if params.tile.y > 0.0 {
+            uv.y = -dot(world, input.bitangent) / params.tile.y;
+        }
     }
 
     var n = surface;

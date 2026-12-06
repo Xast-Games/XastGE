@@ -605,13 +605,69 @@ fn greybox_faces_are_grouped_by_their_look() {
     wall.surface = Some("brick".to_owned());
     wall.faces[GreyboxFace::PosX as usize] = Some("plaster".to_owned());
 
-    let looks = greybox_looks(&wall, &GlobalTransform::default(), &rooms, &library);
+    let pieces = greybox_pieces(&wall, &GlobalTransform::default(), &rooms, &library);
 
-    assert_eq!(looks.len(), 3);
-    let faces_of = |id: &str| looks.iter().find(|(look, _)| *look == GreyboxLook::Surface(id.to_owned())).map(|(_, faces)| *faces);
-    assert_eq!(faces_of("plaster"), Some([true, false, false, false, false, false]));
-    assert_eq!(faces_of("wallpaper"), Some([false, false, false, false, true, false]));
-    assert_eq!(faces_of("brick"), Some([false, true, true, true, false, true]));
+    assert_eq!(pieces.len(), 3);
+    let faces_of = |id: &str| {
+        pieces
+            .iter()
+            .find(|piece| piece.look == GreyboxLook::Surface(id.to_owned()))
+            .map(|piece| piece.part.clone())
+    };
+    assert_eq!(faces_of("plaster"), Some(GreyboxPart::Faces([true, false, false, false, false, false])));
+    assert_eq!(faces_of("wallpaper"), Some(GreyboxPart::Faces([false, false, false, false, true, false])));
+    assert_eq!(faces_of("brick"), Some(GreyboxPart::Faces([false, true, true, true, false, true])));
+}
+
+#[cfg(feature = "app")]
+#[test]
+fn walls_under_a_trim_split_into_an_anchored_body_and_a_fitted_band() {
+    use xastge::mesh::SideBand;
+
+    let (library, mut rooms) = surface_setup();
+    rooms[0].0.trim = Some("plaster".to_owned());
+    rooms[0].0.trim_height = 0.5;
+    let wall = boxed(Vec3::new(2.0, 4.0, 2.0));
+
+    let pieces = greybox_pieces(&wall, &GlobalTransform::default(), &rooms, &library);
+    let bands: Vec<&GreyboxPiece> = pieces.iter().filter(|piece| matches!(piece.part, GreyboxPart::Band(_))).collect();
+
+    assert_eq!(bands.len(), 2);
+    assert_eq!(bands[0].look, GreyboxLook::Anchored("wallpaper".to_owned()));
+    assert_eq!(
+        bands[0].part,
+        GreyboxPart::Band(WallBand {
+            face: GreyboxFace::PosZ,
+            band: SideBand { bottom: -2.0, top: 1.5, v_bottom: 3.5, v_top: 0.0 },
+        })
+    );
+    assert_eq!(bands[1].look, GreyboxLook::Anchored("plaster".to_owned()));
+    assert_eq!(
+        bands[1].part,
+        GreyboxPart::Band(WallBand {
+            face: GreyboxFace::PosZ,
+            band: SideBand { bottom: 1.5, top: 2.0, v_bottom: 1.0, v_top: 0.0 },
+        })
+    );
+    assert!(band_mesh(&wall, match &bands[1].part {
+        GreyboxPart::Band(band) => band,
+        GreyboxPart::Faces(_) => unreachable!(),
+    })
+    .vertices
+    .iter()
+    .all(|vertex| vertex.position.y >= 1.5 && vertex.position.z == 1.0));
+}
+
+#[cfg(feature = "app")]
+#[test]
+fn walls_below_the_trim_keep_their_whole_faces() {
+    let (library, mut rooms) = surface_setup();
+    rooms[0].0.trim = Some("plaster".to_owned());
+    rooms[0].0.trim_height = 0.5;
+
+    let pieces = greybox_pieces(&boxed(Vec3::splat(2.0)), &GlobalTransform::default(), &rooms, &library);
+
+    assert!(pieces.iter().all(|piece| matches!(piece.part, GreyboxPart::Faces(_))));
 }
 
 fn boxed(size: Vec3) -> Greybox {
@@ -634,10 +690,12 @@ fn surface_setup() -> (SurfaceLibrary, Vec<(Room, GlobalTransform)>) {
     let library = SurfaceLibrary::parse(&text, std::path::Path::new("assets")).expect("surfaces parse");
 
     let room = Room {
-        size:    Vec3::splat(4.0),
-        walls:   Some("wallpaper".to_owned()),
-        floor:   Some("parquet".to_owned()),
-        ceiling: None,
+        size:        Vec3::splat(4.0),
+        walls:       Some("wallpaper".to_owned()),
+        floor:       Some("parquet".to_owned()),
+        ceiling:     None,
+        trim:        None,
+        trim_height: 0.0,
     };
     (library, vec![(room, GlobalTransform(Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0))))])
 }
@@ -702,7 +760,7 @@ fn rooms_take_their_volume_from_the_greybox_and_unknown_surfaces_are_reported() 
         "hall",
         [0.0; 3],
         json!([
-            { "id": "room", "params": { "walls": "plaster", "floor": "", "ceiling": "" } },
+            { "id": "room", "params": { "walls": "plaster", "floor": "", "ceiling": "", "trim": "", "trim_height": 0.6 } },
             { "id": "no_volume", "params": {} }
         ]),
     );
@@ -716,6 +774,8 @@ fn rooms_take_their_volume_from_the_greybox_and_unknown_surfaces_are_reported() 
     let room = world.entity_from_id(report.entities[0]).cloned::<&Room>();
     assert_eq!(room.size, Vec3::new(6.0, 3.0, 4.0));
     assert_eq!(room.walls, None);
+    assert_eq!(room.trim, None);
+    assert_eq!(room.trim_height, 0.6);
     assert!(report.issues.iter().any(|issue| issue.node == "hall" && issue.message.contains("unknown surface `plaster`")));
     assert!(report.issues.iter().any(|issue| issue.node == "wall" && issue.message.contains("unknown surface `brick`")));
 }

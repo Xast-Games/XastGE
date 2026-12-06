@@ -5,13 +5,13 @@ use std::{
 };
 
 use flecs_ecs::prelude::*;
-use glam::{UVec3, Vec4};
+use glam::{UVec3, Vec2, Vec3, Vec4};
 
 use crate::{
     Render,
     app::RenderSlot,
     math::{GlobalTransform, Transform, TransformModule},
-    mesh::{Mesh, MeshHandle, Vertex},
+    mesh::{Mesh, MeshHandle, SideBand, Vertex},
     render::{
         RenderDevice,
         material::{LitMaps, LitMaterial, LitMaterialModule, LitParams},
@@ -25,7 +25,7 @@ use crate::{
 use super::{
     builtin::ModelRef,
     document::{Greybox, GreyboxColor, GreyboxFace, GreyboxShape},
-    surfaces::{Room, SceneSurfaces, Surface, SurfaceLibrary, face_surface},
+    surfaces::{Room, SceneSurfaces, Surface, SurfaceLibrary, Trim, face_surface, face_trim},
 };
 
 #[derive(Component)]
@@ -55,6 +55,25 @@ impl GreyboxKey {
 pub enum GreyboxLook {
     Prototype(GreyboxColor),
     Surface(String),
+    Anchored(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WallBand {
+    pub face: GreyboxFace,
+    pub band: SideBand,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum GreyboxPart {
+    Faces([bool; 6]),
+    Band(WallBand),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GreyboxPiece {
+    pub look: GreyboxLook,
+    pub part: GreyboxPart,
 }
 
 #[derive(Component, Default)]
@@ -107,7 +126,13 @@ impl ModelCache {
                 }
                 GreyboxLook::Surface(id) => {
                     let surface = library.get(id)?;
-                    surface_material(surface, render_device, registry)
+                    surface_material(surface, surface.tile, render_device, registry)
+                        .inspect_err(|e| log::warn!("Surface `{id}`: {e}"))
+                        .ok()
+                }
+                GreyboxLook::Anchored(id) => {
+                    let surface = library.get(id)?;
+                    surface_material(surface, Vec2::new(surface.tile.x, 0.0), render_device, registry)
                         .inspect_err(|e| log::warn!("Surface `{id}`: {e}"))
                         .ok()
                 }
@@ -134,33 +159,105 @@ pub fn greybox_faces_mesh(greybox: &Greybox, faces: [bool; 6]) -> Mesh<Vertex> {
     }
 }
 
-pub fn greybox_looks(
+pub fn band_mesh(greybox: &Greybox, band: &WallBand) -> Mesh<Vertex> {
+    Mesh::cuboid_side_band(greybox.size, band.face as usize, band.band)
+}
+
+pub fn greybox_pieces(
     greybox: &Greybox,
     placement: &GlobalTransform,
     rooms: &[(Room, GlobalTransform)],
     library: &SurfaceLibrary,
-) -> Vec<(GreyboxLook, [bool; 6])> {
+) -> Vec<GreyboxPiece> {
     let prototype = GreyboxLook::Prototype(greybox.color);
     let look = |id: Option<&str>| id.map_or(prototype.clone(), |id| GreyboxLook::Surface(id.to_owned()));
 
     if greybox.shape == GreyboxShape::Sphere {
         let surface = greybox.surface.as_deref().filter(|id| library.get(id).is_some());
-        return vec![(look(surface), [true; 6])];
+        return vec![GreyboxPiece { look: look(surface), part: GreyboxPart::Faces([true; 6]) }];
     }
 
-    let mut groups: Vec<(GreyboxLook, [bool; 6])> = Vec::new();
+    let mut groups: Vec<GreyboxPiece> = Vec::new();
+    let mut bands: Vec<GreyboxPiece> = Vec::new();
     for face in GreyboxFace::ALL {
         let face_look = look(face_surface(greybox, face, placement, rooms, library));
-        match groups.iter_mut().find(|(existing, _)| *existing == face_look) {
-            Some((_, faces)) => faces[face as usize] = true,
+        if let Some(trim) = face_trim(greybox, face, placement, rooms, library)
+            && let Some(pieces) = trimmed_face(greybox, face, placement, &trim, library, &face_look)
+        {
+            bands.extend(pieces);
+            continue;
+        }
+        let group = groups
+            .iter_mut()
+            .find(|piece| piece.look == face_look)
+            .and_then(|piece| match &mut piece.part {
+                GreyboxPart::Faces(faces) => Some(faces),
+                GreyboxPart::Band(_) => None,
+            });
+        match group {
+            Some(faces) => faces[face as usize] = true,
             None => {
                 let mut faces = [false; 6];
                 faces[face as usize] = true;
-                groups.push((face_look, faces));
+                groups.push(GreyboxPiece { look: face_look, part: GreyboxPart::Faces(faces) });
             }
         }
     }
+    groups.extend(bands);
     groups
+}
+
+fn trimmed_face(
+    greybox: &Greybox,
+    face: GreyboxFace,
+    placement: &GlobalTransform,
+    trim: &Trim<'_>,
+    library: &SurfaceLibrary,
+    fallback: &GreyboxLook,
+) -> Option<Vec<GreyboxPiece>> {
+    let matrix = placement.matrix();
+    let on_face = face.normal() * greybox.size * 0.5;
+    let base = matrix.transform_point3(on_face).y;
+    let rise = matrix.transform_point3(on_face + Vec3::Y).y - base;
+    if rise <= 1e-6 {
+        return None;
+    }
+    let world_y = |local: f32| base + rise * local;
+    let local_y = |world: f32| (world - base) / rise;
+
+    let half = greybox.size.y * 0.5;
+    let split = local_y(trim.top - trim.height);
+    if split >= half {
+        return None;
+    }
+
+    let mut pieces = Vec::new();
+    if split > -half {
+        let tile = trim.walls.and_then(|id| library.get(id)).map(|surface| surface.tile.y).filter(|tile| *tile > 0.0);
+        let (look, v_of) = match (trim.walls, tile) {
+            (Some(id), Some(tile)) => (GreyboxLook::Anchored(id.to_owned()), Some(tile)),
+            _ => (fallback.clone(), None),
+        };
+        let v = |local: f32| v_of.map_or(0.0, |tile| (trim.top - trim.height - world_y(local)) / tile);
+        pieces.push(GreyboxPiece {
+            look,
+            part: GreyboxPart::Band(WallBand {
+                face,
+                band: SideBand { bottom: -half, top: split, v_bottom: v(-half), v_top: v(split) },
+            }),
+        });
+    }
+
+    let bottom = split.max(-half);
+    let v = |local: f32| (trim.top - world_y(local)) / trim.height;
+    pieces.push(GreyboxPiece {
+        look: GreyboxLook::Anchored(trim.surface.to_owned()),
+        part: GreyboxPart::Band(WallBand {
+            face,
+            band: SideBand { bottom, top: half, v_bottom: v(bottom), v_top: v(half) },
+        }),
+    });
+    Some(pieces)
 }
 
 #[derive(Component)]
@@ -209,17 +306,21 @@ impl Module for KebabRenderModule {
 
                 greyboxes.each_entity(|entity, (greybox, placement)| {
                     let library = library_of(entity).unwrap_or_default();
-                    for (look, faces) in greybox_looks(greybox, placement, &placed_rooms, &library) {
+                    for piece in greybox_pieces(greybox, placement, &placed_rooms, &library) {
                         let material = cache
-                            .greybox_material(&look, &library, device, registry)
+                            .greybox_material(&piece.look, &library, device, registry)
                             .or_else(|| cache.greybox_material(&GreyboxLook::Prototype(greybox.color), &library, device, registry));
                         let Some(material) = material else {
                             continue;
                         };
+                        let mesh = match &piece.part {
+                            GreyboxPart::Faces(faces) => cache.greybox_mesh(greybox, *faces, device, registry),
+                            GreyboxPart::Band(band) => MeshHandle::upload(&band_mesh(greybox, band), device, registry),
+                        };
                         w.entity()
                             .child_of(entity)
                             .set(Transform::default())
-                            .set(cache.greybox_mesh(greybox, faces, device, registry))
+                            .set(mesh)
                             .set(material);
                     }
                     entity.add(GreyboxSpawned);
@@ -239,7 +340,7 @@ fn library_of(entity: EntityView<'_>) -> Option<Arc<SurfaceLibrary>> {
     None
 }
 
-fn surface_material(surface: &Surface, render_device: &RenderDevice, registry: &mut RenderRegistry) -> Result<LitMaterial, String> {
+fn surface_material(surface: &Surface, tile: Vec2, render_device: &RenderDevice, registry: &mut RenderRegistry) -> Result<LitMaterial, String> {
     let mut load = |path: &Path, format: TextureFormat| -> Result<TextureHandle, String> {
         let image = image::open(path)
             .map_err(|e| format!("cannot load `{}`: {e}", path.display()))?
@@ -259,7 +360,7 @@ fn surface_material(surface: &Surface, render_device: &RenderDevice, registry: &
         roughness: roughness.unwrap_or(plain.roughness),
         occlusion: occlusion.unwrap_or(plain.occlusion),
     };
-    let params = LitParams::tiled(Vec4::ONE, 1.0, surface.tile);
+    let params = LitParams::tiled(Vec4::ONE, 1.0, tile);
     Ok(LitMaterial::with_maps(params, maps, render_device, registry))
 }
 
