@@ -1,22 +1,9 @@
-struct Environment {
-    sky: vec4<f32>,
-    ground: vec4<f32>,
-    sun: vec4<f32>,
-}
-
-const PI: f32 = 3.14159265;
 const AZIMUTHS: i32 = 32;
 const ELEVATIONS: i32 = 16;
 
 @group(0) @binding(0) var<storage, read_write> environment: Environment;
 @group(0) @binding(1) var sky_view: texture_2d<f32>;
 @group(0) @binding(2) var sky_sampler: sampler;
-
-fn sky_uv(dir: vec3<f32>) -> vec2<f32> {
-    let latitude = asin(clamp(dir.y, -1.0, 1.0));
-    let v = 0.5 + 0.5 * sign(latitude) * sqrt(abs(latitude) / (PI * 0.5));
-    return vec2<f32>(atan2(dir.z, dir.x) / (2.0 * PI) + 0.5, v);
-}
 
 fn radiance(dir: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(sky_view, sky_sampler, sky_uv(dir), 0.0).rgb;

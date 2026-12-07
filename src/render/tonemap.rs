@@ -41,7 +41,7 @@ impl Tonemap {
     pub fn new(render_device: &RenderDevice) -> Tonemap {
         let layout = Tonemap::layout(render_device);
         let pipeline = Pipeline::new_render(render_device, &RenderPipelineDescriptor {
-            shader:              include_wgsl!("../../assets/shaders/tonemap.wgsl"),
+            shader:              Tonemap::shader(),
             bindings:            &[&layout],
             label:               "Tonemap",
             vertex_layout:       None,
@@ -54,6 +54,10 @@ impl Tonemap {
             topology:            PrimitiveTopology::TriangleList,
         });
         Tonemap { pipeline, layout }
+    }
+
+    pub fn shader() -> ShaderModuleDescriptor<'static> {
+        include_wgsl!("../../assets/shaders/tonemap.wgsl")
     }
 
     pub fn layout(render_device: &RenderDevice) -> ShaderResourceLayout {
@@ -90,7 +94,7 @@ mod module {
         app::RenderSlot,
         render::{
             RenderSurface,
-            camera::{Camera, PerspectiveCamera},
+            camera::{CameraModule, MainView},
         },
     };
 
@@ -101,6 +105,7 @@ mod module {
 
     impl Module for TonemapModule {
         fn module(world: &World) {
+            world.import::<CameraModule>();
             world.component::<Tonemap>().add_trait::<flecs::Singleton>();
 
             let w = world.clone();
@@ -110,20 +115,11 @@ mod module {
                     w.set(Tonemap::new(slot.device()));
                 });
 
-            let cameras = world.query::<&PerspectiveCamera>()
-                .with(Camera::id())
-                .build();
-
-            world.system_named::<(&mut RenderSlot, &Tonemap)>("Tonemap the frame")
+            world.system_named::<(&mut RenderSlot, &Tonemap, &MainView)>("Tonemap the frame")
                 .kind(RenderPostProcess)
-                .each(move |(slot, tonemap)| {
-                    let mut exposure = None;
-                    cameras.each(|camera| {
-                        exposure.get_or_insert(camera.exposure);
-                    });
-
+                .each(|(slot, tonemap, view)| {
                     let (device, canvas, ctx) = slot.parts_mut();
-                    let params = TonemapParams::new(exposure.unwrap_or(1.0), device.surface_format());
+                    let params = TonemapParams::new(view.exposure, device.surface_format());
                     let scene = tonemap.scene_resource(device, device.scene_texture());
                     let canvases: &[&dyn RenderSurface] = &[canvas];
                     let mut pass = ctx.render_pass(canvases, device.depth_texture(), Operations {

@@ -276,6 +276,26 @@ impl Texture {
         *self = Texture::new(render_device, descr);
     }
     
+    pub fn layer(&self, layer: u32) -> Texture {
+        let view = self.texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension:         Some(TextureViewDimension::D2),
+            base_array_layer:  layer,
+            array_layer_count: Some(1),
+            ..Default::default()
+        });
+
+        Texture {
+            texture:    self.texture.clone(),
+            view,
+            sampler:    self.sampler.clone(),
+            descriptor: TextureDescriptor {
+                depth:          None,
+                view_dimension: TextureViewDimension::D2,
+                ..self.descriptor.clone()
+            },
+        }
+    }
+
     pub fn texture(&self) -> &wgpu::Texture {
         &self.texture
     }

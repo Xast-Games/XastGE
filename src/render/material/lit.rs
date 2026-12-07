@@ -9,8 +9,9 @@ use crate::{
     render::{
         RenderDevice,
         buffer::{BufferHandle, BufferResourceDescriptor},
-        include_wgsl,
+        lighting::lit_wgsl,
         registry::RenderRegistry,
+        shader::compose,
         shader_resource::{ShaderResource, ShaderResourceLayout},
         texture::{Texture, TextureHandle, TextureResourceDescriptor, TextureResourceUsage},
         types::*,
@@ -117,7 +118,7 @@ impl Material for LitMaterial {
     const LIT: bool = true;
 
     fn shader() -> ShaderModuleDescriptor<'static> {
-        include_wgsl!("../../../assets/shaders/lit.wgsl")
+        compose("Lit", &[&lit_wgsl(), include_str!("../../../assets/shaders/lit.wgsl")])
     }
 
     fn vertex_layout() -> Option<VertexBufferLayout<'static>> {

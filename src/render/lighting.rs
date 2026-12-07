@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use flecs_ecs::macros::Component;
-use glam::{Mat4, UVec4, Vec3, Vec4};
+use glam::{Mat4, UVec2, UVec4, Vec3, Vec4};
 
 use crate::{
     light::{LightSource, Sunlight},
@@ -9,9 +9,9 @@ use crate::{
 
 use super::{
     RenderDevice,
-    atmosphere::Sky,
     buffer::{BufferHandle, BufferResourceDescriptor},
     registry::RenderRegistry,
+    shader::compose,
     shader_resource::{ShaderResource, ShaderResourceLayout},
     texture::{Texture, TextureDescriptor, TextureResourceDescriptor, TextureResourceUsage},
     types::*,
@@ -25,6 +25,27 @@ pub const INTENSITY_SCALE: f32 = 0.004;
 pub const SHADOW_RESOLUTION: u32 = 2048;
 pub const SHADOW_CASCADES: usize = 4;
 pub const SHADOW_REACH: f32 = 4000.0;
+pub const SKY_VIEW_SIZE: UVec2 = UVec2::new(192, 108);
+pub const SKY_VIEW_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+pub const ENVIRONMENT_WGSL: &str = include_str!("../../assets/shaders/common/environment.wgsl");
+
+pub fn lights_wgsl() -> String {
+    [
+        &format!("const CASCADES: u32 = {SHADOW_CASCADES}u;\nconst MAX_LIGHTS: u32 = {MAX_LIGHTS}u;"),
+        ENVIRONMENT_WGSL,
+        include_str!("../../assets/shaders/common/lights.wgsl"),
+    ]
+    .join("\n")
+}
+
+pub fn lit_wgsl() -> String {
+    [lights_wgsl().as_str(), include_str!("../../assets/shaders/common/lit.wgsl")].join("\n")
+}
+
+pub fn shadow_shader() -> ShaderModuleDescriptor<'static> {
+    compose("Shadow", &[&lights_wgsl(), include_str!("../../assets/shaders/terrain_shadow.wgsl")])
+}
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ShadowSettings {
@@ -204,44 +225,73 @@ impl LightsUniform {
     }
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct EnvironmentUniform {
+    pub sky: Vec4,
+    pub ground: Vec4,
+    pub sun: Vec4,
+}
+
 #[derive(Component)]
 pub struct Lighting {
-    shadow_maps: [Texture; SHADOW_CASCADES],
+    shadow_layers: [Texture; SHADOW_CASCADES],
+    sky_view: Texture,
     sun: BufferHandle,
     lights: BufferHandle,
-    sky: Sky,
+    environment: BufferHandle,
+    sun_uniform: SunUniform,
     resource: ShaderResource,
     shadow_resource: ShaderResource,
-    casts_shadows: bool,
 }
 
 impl Lighting {
     pub fn new(render_device: &RenderDevice, registry: &mut RenderRegistry) -> Lighting {
-        let shadow_maps = std::array::from_fn(|cascade| Texture::new(render_device, TextureDescriptor {
-            width:  SHADOW_RESOLUTION,
-            height: SHADOW_RESOLUTION,
-            format: TextureFormat::Depth32Float,
-            usage:  TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-            label:  format!("Shadow cascade {cascade}"),
+        let shadow_map = Texture::new(render_device, TextureDescriptor {
+            width:          SHADOW_RESOLUTION,
+            height:         SHADOW_RESOLUTION,
+            depth:          Some(SHADOW_CASCADES as u32),
+            format:         TextureFormat::Depth32Float,
+            usage:          TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_dimension: TextureViewDimension::D2Array,
+            label:          "Shadow cascades".to_owned(),
             ..Default::default()
-        }));
+        });
+        let shadow_layers = std::array::from_fn(|cascade| shadow_map.layer(cascade as u32));
+        let sky_view = Texture::new(render_device, TextureDescriptor {
+            width:          SKY_VIEW_SIZE.x,
+            height:         SKY_VIEW_SIZE.y,
+            format:         SKY_VIEW_FORMAT,
+            usage:          TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+            address_mode_u: AddressMode::Repeat,
+            label:          "Sky view".to_owned(),
+            ..Default::default()
+        });
 
         let sun = registry.new_buffer::<SunUniform>(render_device, 1, BufferUsages::UNIFORM);
         let lights = registry.new_buffer::<LightsUniform>(render_device, 1, BufferUsages::UNIFORM);
-        let sky = Sky::new(render_device, registry);
+        let environment = registry.new_buffer::<EnvironmentUniform>(render_device, 1, BufferUsages::UNIFORM | BufferUsages::STORAGE);
 
         let resource = ShaderResource::builder()
             .with_buffer(registry.get_buffer(sun).expect("Sun buffer was just created"))
             .with_buffer(registry.get_buffer(lights).expect("Lights buffer was just created"))
-            .with_buffer(registry.get_buffer(sky.environment()).expect("Sky environment buffer was just created"))
-            .with_texture(sky.view(), TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER)
+            .with_buffer(registry.get_buffer(environment).expect("Environment buffer was just created"))
+            .with_texture(&sky_view, TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER)
             .build(render_device, &Lighting::layout(render_device));
-        let shadow_resource = shadow_maps
-            .iter()
-            .fold(ShaderResource::builder(), |builder, map| builder.with_texture(map, TextureResourceUsage::TEXTURE))
+        let shadow_resource = ShaderResource::builder()
+            .with_texture(&shadow_map, TextureResourceUsage::TEXTURE)
             .build(render_device, &Lighting::shadow_layout(render_device));
 
-        Lighting { shadow_maps, sun, lights, sky, resource, shadow_resource, casts_shadows: false }
+        Lighting {
+            shadow_layers,
+            sky_view,
+            sun,
+            lights,
+            environment,
+            sun_uniform: SunUniform::none(),
+            resource,
+            shadow_resource,
+        }
     }
 
     pub fn layout(render_device: &RenderDevice) -> ShaderResourceLayout {
@@ -259,26 +309,37 @@ impl Lighting {
                 visibility:  ShaderStages::FRAGMENT,
                 buffer_type: BufferBindingType::Uniform,
             })
-            .with_texture(&Sky::view_descriptor(TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER))
+            .with_texture(&Lighting::sky_view_descriptor(TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER))
             .build(render_device)
     }
 
     pub fn shadow_layout(render_device: &RenderDevice) -> ShaderResourceLayout {
-        (0..SHADOW_CASCADES)
-            .fold(ShaderResourceLayout::builder().with_label("Shadow maps"), |builder, _| {
-                builder.with_texture(&TextureResourceDescriptor {
-                    usage:                TextureResourceUsage::TEXTURE,
-                    sample_type:          Some(TextureSampleType::Depth),
-                    sampler_binding_type: None,
-                    dimension:            TextureDimension::D2,
-                    view_dimension:       TextureViewDimension::D2,
-                    format:               TextureFormat::Depth32Float,
-                })
+        ShaderResourceLayout::builder()
+            .with_label("Shadow cascades")
+            .with_texture(&TextureResourceDescriptor {
+                usage:                TextureResourceUsage::TEXTURE,
+                sample_type:          Some(TextureSampleType::Depth),
+                sampler_binding_type: None,
+                dimension:            TextureDimension::D2,
+                view_dimension:       TextureViewDimension::D2Array,
+                format:               TextureFormat::Depth32Float,
             })
             .build(render_device)
     }
 
-    pub fn write(&self, render_device: &RenderDevice, registry: &RenderRegistry, sun: &SunUniform, lights: &LightsUniform) {
+    pub fn sky_view_descriptor(usage: TextureResourceUsage) -> TextureResourceDescriptor {
+        TextureResourceDescriptor {
+            usage,
+            sample_type:          Some(TextureSampleType::Float { filterable: true }),
+            sampler_binding_type: Some(SamplerBindingType::Filtering),
+            dimension:            TextureDimension::D2,
+            view_dimension:       TextureViewDimension::D2,
+            format:               SKY_VIEW_FORMAT,
+        }
+    }
+
+    pub fn write(&mut self, render_device: &RenderDevice, registry: &RenderRegistry, sun: &SunUniform, lights: &LightsUniform) {
+        self.sun_uniform = *sun;
         if let Some(buffer) = registry.get_buffer(self.sun)
             && let Err(e) = buffer.fill_exact(render_device, 0, std::slice::from_ref(sun))
         {
@@ -299,16 +360,24 @@ impl Lighting {
         &self.shadow_resource
     }
 
-    pub fn sky(&self) -> &Sky {
-        &self.sky
+    pub fn shadow_layers(&self) -> &[Texture] {
+        &self.shadow_layers
     }
 
-    pub fn shadow_maps(&self) -> &[Texture] {
-        &self.shadow_maps
+    pub fn sky_view(&self) -> &Texture {
+        &self.sky_view
+    }
+
+    pub fn environment(&self) -> BufferHandle {
+        self.environment
+    }
+
+    pub fn sun(&self) -> &SunUniform {
+        &self.sun_uniform
     }
 
     pub fn casts_shadows(&self) -> bool {
-        self.casts_shadows
+        self.sun_uniform.shadows.x > 0.5
     }
 }
 
@@ -317,16 +386,14 @@ mod module {
     use flecs_ecs::prelude::*;
 
     use crate::{
-        Render, RenderShadows, Setup,
+        RenderShadows, Setup,
         app::RenderSlot,
         light::{LightSource, Sunlight},
         math::{GlobalTransform, TransformModule},
         mesh::MeshHandle,
         render::{
             Drawable, RenderDevice, RenderSurface,
-            atmosphere::{Atmosphere, AtmosphereUniform},
-            camera::{Camera, CameraUniform, PerspectiveCamera, build_perspective_uniform},
-            include_wgsl,
+            camera::{CameraModule, MainView},
             material::Material,
             pass::RenderPass,
             pipeline::{Pipeline, RenderPipelineDescriptor},
@@ -345,15 +412,13 @@ mod module {
         fn module(world: &World) {
             world.import::<TransformModule>();
             world.import::<RenderRegistryModule>();
+            world.import::<CameraModule>();
 
             world.component::<ShadowSettings>().add_trait::<flecs::Singleton>();
             world.set(ShadowSettings::default());
 
             world.component::<LitEnvironment>().add_trait::<flecs::Singleton>();
             world.set(LitEnvironment::default());
-
-            world.component::<Atmosphere>().add_trait::<flecs::Singleton>();
-            world.set(Atmosphere::default());
 
             world.component::<Lighting>().add_trait::<flecs::Singleton>();
 
@@ -367,7 +432,6 @@ mod module {
                     w.set(Lighting::new(slot.device(), registry));
                 });
 
-            let cameras = world.query::<(&Camera, &PerspectiveCamera, &GlobalTransform)>().build();
             let suns = world.query::<(&Sunlight, &GlobalTransform)>().build();
             let sources = world.query::<(&LightSource, &GlobalTransform)>().build();
 
@@ -377,52 +441,27 @@ mod module {
                 &mut Lighting,
                 &ShadowSettings,
                 &LitEnvironment,
-                &Atmosphere,
+                &MainView,
             )>("Upload lights")
                 .kind(RenderShadows)
-                .each(move |(slot, registry, lighting, shadows, environment, atmosphere)| {
-                    let mut view = None;
-                    cameras.each(|(camera, projection, transform)| {
-                        view.get_or_insert_with(|| build_perspective_uniform(camera, projection, transform));
-                    });
-                    let view = view.unwrap_or_else(CameraUniform::default);
-                    let focus = view.position;
-
+                .each(move |(slot, registry, lighting, shadows, environment, view)| {
                     let mut sun = None;
                     suns.each(|(light, transform)| {
-                        sun.get_or_insert((*light, *transform));
+                        sun.get_or_insert_with(|| SunUniform::new(light, transform, shadows, view.position));
                     });
-                    let sun_uniform = match &sun {
-                        Some((light, transform)) => SunUniform::new(light, transform, shadows, focus),
-                        None => SunUniform::none(),
-                    };
-                    lighting.casts_shadows = sun.is_some_and(|(light, _)| light.shadows);
+                    let sun = sun.unwrap_or_else(SunUniform::none);
 
                     let mut lights = Vec::new();
                     sources.each(|(light, transform)| lights.push((*light, *transform)));
-                    let lights_uniform = LightsUniform::new(environment, focus, &lights);
-
-                    let atmosphere_uniform = AtmosphereUniform::new(atmosphere, &sun_uniform, focus, view.view_proj.inverse());
+                    let lights = LightsUniform::new(environment, view.position, &lights);
 
                     let (device, _, ctx) = slot.parts_mut();
-                    lighting.write(device, registry, &sun_uniform, &lights_uniform);
-                    lighting.sky().write(device, registry, &atmosphere_uniform);
-                    lighting.sky().bake(ctx);
-                    if lighting.casts_shadows {
-                        for map in lighting.shadow_maps() {
-                            ctx.clear_depth(map);
+                    lighting.write(device, registry, &sun, &lights);
+                    if lighting.casts_shadows() {
+                        for layer in lighting.shadow_layers() {
+                            ctx.clear_depth(layer);
                         }
                     }
-                });
-
-            world.system_named::<(
-                &mut RenderSlot,
-                &Lighting,
-            )>("Draw sky")
-                .kind(Render)
-                .each(|(slot, lighting)| {
-                    let (device, _, ctx) = slot.parts_mut();
-                    lighting.sky().draw(device, ctx);
                 });
         }
     }
@@ -456,8 +495,8 @@ mod module {
                 let pipeline = pipeline.get_or_insert_with(|| shadow_pipeline(device, layout));
 
                 let no_color: &[&dyn RenderSurface] = &[];
-                for (cascade, map) in lighting.shadow_maps().iter().enumerate() {
-                    let mut pass = ctx.render_pass(no_color, map, Operations {
+                for (cascade, layer) in lighting.shadow_layers().iter().enumerate() {
+                    let mut pass = ctx.render_pass(no_color, layer, Operations {
                         load:  LoadOp::Load,
                         store: StoreOp::Store,
                     });
@@ -473,7 +512,7 @@ mod module {
 
     fn shadow_pipeline(render_device: &RenderDevice, vertex_layout: VertexBufferLayout<'static>) -> Pipeline {
         Pipeline::new_render(render_device, &RenderPipelineDescriptor {
-            shader:              include_wgsl!("../../assets/shaders/terrain_shadow.wgsl"),
+            shader:              shadow_shader(),
             bindings:            &[&Lighting::layout(render_device)],
             label:               "Shadow",
             vertex_layout:       Some(vertex_layout),

@@ -1,28 +1,9 @@
-struct Atmosphere {
-    inverse_view_proj: mat4x4<f32>,
-    camera: vec4<f32>,
-    sun: vec4<f32>,
-    sun_color: vec4<f32>,
-    rayleigh: vec4<f32>,
-    mie: vec4<f32>,
-    ozone: vec4<f32>,
-    planet: vec4<f32>,
-    ground: vec4<f32>,
-}
-
-struct Environment {
-    sky: vec4<f32>,
-    ground: vec4<f32>,
-    sun: vec4<f32>,
-}
-
 struct Medium {
     rayleigh: vec3<f32>,
     mie: f32,
     extinction: vec3<f32>,
 }
 
-const PI: f32 = 3.14159265;
 const VIEW_STEPS: i32 = 32;
 const SUN_STEPS: i32 = 8;
 
@@ -84,13 +65,6 @@ fn mie_phase(cosine: f32, g: f32) -> f32 {
     return 3.0 / (8.0 * PI) * (1.0 - g2) * (1.0 + cosine * cosine) / denominator;
 }
 
-fn view_direction(uv: vec2<f32>) -> vec3<f32> {
-    let azimuth = (uv.x - 0.5) * 2.0 * PI;
-    let s = uv.y * 2.0 - 1.0;
-    let latitude = sign(s) * s * s * PI * 0.5;
-    return vec3<f32>(cos(latitude) * cos(azimuth), sin(latitude), cos(latitude) * sin(azimuth));
-}
-
 fn scatter(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let ground = ground_hit(origin, dir);
     var reach = sphere_exit(origin, dir, atmosphere.planet.y);
@@ -144,5 +118,5 @@ fn compute(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
-    textureStore(sky_view, vec2<i32>(id.xy), vec4<f32>(scatter(origin, view_direction(uv)), 1.0));
+    textureStore(sky_view, vec2<i32>(id.xy), vec4<f32>(scatter(origin, sky_direction(uv)), 1.0));
 }

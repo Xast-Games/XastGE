@@ -2,7 +2,7 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use xastge::{
     light::Sunlight,
     math::GlobalTransform,
-    render::{atmosphere::*, lighting::{ShadowSettings, SunUniform}},
+    render::{atmosphere::*, camera::MainView, lighting::{ShadowSettings, SunUniform}},
 };
 
 fn sun() -> SunUniform {
@@ -11,14 +11,24 @@ fn sun() -> SunUniform {
     SunUniform::new(&sunlight, &facing, &ShadowSettings::default(), Vec3::ZERO)
 }
 
+fn view_at(position: Vec3) -> MainView {
+    MainView { position, ..MainView::default() }
+}
+
 fn uniform_at(camera: Vec3) -> AtmosphereUniform {
-    AtmosphereUniform::new(&Atmosphere::default(), &sun(), camera, Mat4::IDENTITY)
+    AtmosphereUniform::new(&Atmosphere::default(), &sun(), &view_at(camera))
 }
 
 #[test]
 fn uniforms_match_the_shader_layout() {
     assert_eq!(size_of::<AtmosphereUniform>(), 64 + 8 * 16);
-    assert_eq!(size_of::<SkyEnvironment>(), 3 * 16);
+}
+
+#[test]
+fn the_sky_is_drawn_through_the_main_view() {
+    let view = MainView { view_proj: Mat4::from_scale(Vec3::new(2.0, 4.0, 8.0)), ..view_at(Vec3::ONE) };
+    let uniform = AtmosphereUniform::new(&Atmosphere::default(), &sun(), &view);
+    assert!((uniform.inverse_view_proj * view.view_proj).abs_diff_eq(Mat4::IDENTITY, 1e-6));
 }
 
 #[test]
@@ -45,7 +55,7 @@ fn the_sky_follows_the_sun() {
 
 #[test]
 fn no_sun_means_a_dark_sky() {
-    let uniform = AtmosphereUniform::new(&Atmosphere::default(), &SunUniform::none(), Vec3::ZERO, Mat4::IDENTITY);
+    let uniform = AtmosphereUniform::new(&Atmosphere::default(), &SunUniform::none(), &view_at(Vec3::ZERO));
     assert_eq!(uniform.sun.w, 0.0);
     assert_eq!(uniform.sun_color.truncate(), Vec3::ZERO);
 }

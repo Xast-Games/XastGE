@@ -5,20 +5,23 @@ use glam::{Mat4, UVec2, Vec3, Vec4};
 use super::{
     RenderDevice, RenderSurface, SCENE_FORMAT,
     buffer::{BufferHandle, BufferResourceDescriptor},
+    camera::MainView,
     draw_context::DrawContext,
-    include_wgsl,
-    lighting::SunUniform,
+    lighting::{ENVIRONMENT_WGSL, Lighting, SKY_VIEW_SIZE, SunUniform},
     pass::ComputeDescriptor,
     pipeline::{ComputePipelineDescriptor, Pipeline, RenderPipelineDescriptor},
     registry::RenderRegistry,
+    shader::compose,
     shader_resource::{ShaderResource, ShaderResourceLayout},
-    texture::{Texture, TextureDescriptor, TextureResourceDescriptor, TextureResourceUsage},
+    texture::TextureResourceUsage,
     types::*,
 };
 
-pub const SKY_VIEW_SIZE: UVec2 = UVec2::new(192, 108);
-pub const SKY_VIEW_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+#[cfg(feature = "app")]
+pub use module::AtmosphereModule;
+
 pub const MIN_ALTITUDE: f32 = 0.001;
+pub const ATMOSPHERE_WGSL: &str = include_str!("../../assets/shaders/common/atmosphere.wgsl");
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct Atmosphere {
@@ -76,45 +79,35 @@ pub struct AtmosphereUniform {
 }
 
 impl AtmosphereUniform {
-    pub fn new(atmosphere: &Atmosphere, sun: &SunUniform, camera: Vec3, inverse_view_proj: Mat4) -> AtmosphereUniform {
-        let altitude = (camera.y * atmosphere.kilometres_per_unit).clamp(MIN_ALTITUDE, atmosphere.height - MIN_ALTITUDE);
+    pub fn new(atmosphere: &Atmosphere, sun: &SunUniform, view: &MainView) -> AtmosphereUniform {
+        let altitude = (view.position.y * atmosphere.kilometres_per_unit).clamp(MIN_ALTITUDE, atmosphere.height - MIN_ALTITUDE);
 
         AtmosphereUniform {
-            inverse_view_proj,
-            camera:    camera.extend(altitude),
-            sun:       sun.sun,
-            sun_color: sun.color.truncate().extend(atmosphere.sun_radius_degrees.to_radians()),
-            rayleigh:  atmosphere.rayleigh_scattering.extend(atmosphere.rayleigh_height),
-            mie:       Vec4::new(
+            inverse_view_proj: view.view_proj.inverse(),
+            camera:            view.position.extend(altitude),
+            sun:               sun.sun,
+            sun_color:         sun.color.truncate().extend(atmosphere.sun_radius_degrees.to_radians()),
+            rayleigh:          atmosphere.rayleigh_scattering.extend(atmosphere.rayleigh_height),
+            mie:               Vec4::new(
                 atmosphere.mie_scattering,
                 atmosphere.mie_absorption,
                 atmosphere.mie_height,
                 atmosphere.mie_anisotropy,
             ),
-            ozone:     atmosphere.ozone_absorption.extend(atmosphere.ozone_center),
-            planet:    Vec4::new(
+            ozone:             atmosphere.ozone_absorption.extend(atmosphere.ozone_center),
+            planet:            Vec4::new(
                 atmosphere.planet_radius,
                 atmosphere.planet_radius + atmosphere.height,
                 atmosphere.ozone_width,
                 atmosphere.multiple_scattering,
             ),
-            ground:    atmosphere.ground_albedo.extend(0.0),
+            ground:            atmosphere.ground_albedo.extend(0.0),
         }
     }
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
-pub struct SkyEnvironment {
-    pub sky: Vec4,
-    pub ground: Vec4,
-    pub sun: Vec4,
-}
-
 pub struct Sky {
-    view: Texture,
     uniform: BufferHandle,
-    environment: BufferHandle,
     view_pipeline: Pipeline,
     environment_pipeline: Pipeline,
     draw_pipeline: Pipeline,
@@ -124,67 +117,57 @@ pub struct Sky {
 }
 
 impl Sky {
-    pub fn new(render_device: &RenderDevice, registry: &mut RenderRegistry) -> Sky {
-        let view = Texture::new(render_device, TextureDescriptor {
-            width:          SKY_VIEW_SIZE.x,
-            height:         SKY_VIEW_SIZE.y,
-            format:         SKY_VIEW_FORMAT,
-            usage:          TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
-            address_mode_u: AddressMode::Repeat,
-            label:          "Sky view".to_owned(),
-            ..Default::default()
-        });
+    pub fn new(render_device: &RenderDevice, registry: &mut RenderRegistry, lighting: &Lighting) -> Sky {
         let uniform = registry.new_buffer::<AtmosphereUniform>(render_device, 1, BufferUsages::UNIFORM);
-        let environment = registry.new_buffer::<SkyEnvironment>(render_device, 1, BufferUsages::UNIFORM | BufferUsages::STORAGE);
         let uniform_buffer = registry.get_buffer(uniform).expect("Atmosphere buffer was just created");
-        let environment_buffer = registry.get_buffer(environment).expect("Sky environment buffer was just created");
+        let environment_buffer = registry.get_buffer(lighting.environment()).expect("Lighting owns the environment buffer");
         let sampled = TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER;
 
         let view_layout = ShaderResourceLayout::builder()
             .with_label("Sky view")
             .with_buffer(&buffer(ShaderStages::COMPUTE, BufferBindingType::Uniform))
             .with_buffer(&buffer(ShaderStages::COMPUTE, BufferBindingType::Storage { read_only: false }))
-            .with_texture(&Sky::view_descriptor(TextureResourceUsage::STORAGE))
+            .with_texture(&Lighting::sky_view_descriptor(TextureResourceUsage::STORAGE))
             .build(render_device);
         let environment_layout = ShaderResourceLayout::builder()
             .with_label("Sky environment")
             .with_buffer(&buffer(ShaderStages::COMPUTE, BufferBindingType::Storage { read_only: false }))
-            .with_texture(&Sky::view_descriptor(sampled))
+            .with_texture(&Lighting::sky_view_descriptor(sampled))
             .build(render_device);
         let draw_layout = ShaderResourceLayout::builder()
             .with_label("Sky")
             .with_buffer(&buffer(ShaderStages::VERTEX_FRAGMENT, BufferBindingType::Uniform))
             .with_buffer(&buffer(ShaderStages::FRAGMENT, BufferBindingType::Uniform))
-            .with_texture(&Sky::view_descriptor(sampled))
+            .with_texture(&Lighting::sky_view_descriptor(sampled))
             .build(render_device);
 
         let view_resource = ShaderResource::builder()
             .with_buffer(uniform_buffer)
             .with_buffer(environment_buffer)
-            .with_texture(&view, TextureResourceUsage::STORAGE)
+            .with_texture(lighting.sky_view(), TextureResourceUsage::STORAGE)
             .build(render_device, &view_layout);
         let environment_resource = ShaderResource::builder()
             .with_buffer(environment_buffer)
-            .with_texture(&view, sampled)
+            .with_texture(lighting.sky_view(), sampled)
             .build(render_device, &environment_layout);
         let draw_resource = ShaderResource::builder()
             .with_buffer(uniform_buffer)
             .with_buffer(environment_buffer)
-            .with_texture(&view, sampled)
+            .with_texture(lighting.sky_view(), sampled)
             .build(render_device, &draw_layout);
 
         let view_pipeline = Pipeline::new_compute(render_device, &ComputePipelineDescriptor {
-            shader:   include_wgsl!("../../assets/shaders/sky_view.wgsl"),
+            shader:   Sky::view_shader(),
             bindings: &[&view_layout],
             label:    "Sky view",
         });
         let environment_pipeline = Pipeline::new_compute(render_device, &ComputePipelineDescriptor {
-            shader:   include_wgsl!("../../assets/shaders/sky_environment.wgsl"),
+            shader:   Sky::environment_shader(),
             bindings: &[&environment_layout],
             label:    "Sky environment",
         });
         let draw_pipeline = Pipeline::new_render(render_device, &RenderPipelineDescriptor {
-            shader:              include_wgsl!("../../assets/shaders/sky.wgsl"),
+            shader:              Sky::draw_shader(),
             bindings:            &[&draw_layout],
             label:               "Sky",
             vertex_layout:       None,
@@ -198,9 +181,7 @@ impl Sky {
         });
 
         Sky {
-            view,
             uniform,
-            environment,
             view_pipeline,
             environment_pipeline,
             draw_pipeline,
@@ -210,23 +191,16 @@ impl Sky {
         }
     }
 
-    pub fn view_descriptor(usage: TextureResourceUsage) -> TextureResourceDescriptor {
-        TextureResourceDescriptor {
-            usage,
-            sample_type:          Some(TextureSampleType::Float { filterable: true }),
-            sampler_binding_type: Some(SamplerBindingType::Filtering),
-            dimension:            TextureDimension::D2,
-            view_dimension:       TextureViewDimension::D2,
-            format:               SKY_VIEW_FORMAT,
-        }
+    pub fn view_shader() -> ShaderModuleDescriptor<'static> {
+        compose("Sky view", &[ENVIRONMENT_WGSL, ATMOSPHERE_WGSL, include_str!("../../assets/shaders/sky_view.wgsl")])
     }
 
-    pub fn view(&self) -> &Texture {
-        &self.view
+    pub fn environment_shader() -> ShaderModuleDescriptor<'static> {
+        compose("Sky environment", &[ENVIRONMENT_WGSL, include_str!("../../assets/shaders/sky_environment.wgsl")])
     }
 
-    pub fn environment(&self) -> BufferHandle {
-        self.environment
+    pub fn draw_shader() -> ShaderModuleDescriptor<'static> {
+        compose("Sky", &[ENVIRONMENT_WGSL, ATMOSPHERE_WGSL, include_str!("../../assets/shaders/sky.wgsl")])
     }
 
     pub fn write(&self, render_device: &RenderDevice, registry: &RenderRegistry, uniform: &AtmosphereUniform) {
@@ -266,4 +240,42 @@ impl Sky {
 
 fn buffer(visibility: ShaderStages, buffer_type: BufferBindingType) -> BufferResourceDescriptor {
     BufferResourceDescriptor { visibility, buffer_type }
+}
+
+#[cfg(feature = "app")]
+mod module {
+    use flecs_ecs::prelude::*;
+
+    use crate::{Render, app::RenderSlot, render::lighting::LightingModule};
+
+    use super::*;
+
+    #[derive(Component)]
+    pub struct AtmosphereModule;
+
+    impl Module for AtmosphereModule {
+        fn module(world: &World) {
+            world.import::<LightingModule>();
+
+            world.component::<Atmosphere>().add_trait::<flecs::Singleton>();
+            world.set(Atmosphere::default());
+
+            let mut sky = None;
+            world.system_named::<(
+                &mut RenderSlot,
+                &mut RenderRegistry,
+                &Lighting,
+                &Atmosphere,
+                &MainView,
+            )>("Draw sky")
+                .kind(Render)
+                .each(move |(slot, registry, lighting, atmosphere, view)| {
+                    let (device, _, ctx) = slot.parts_mut();
+                    let sky = sky.get_or_insert_with(|| Sky::new(device, registry, lighting));
+                    sky.write(device, registry, &AtmosphereUniform::new(atmosphere, lighting.sun(), view));
+                    sky.bake(ctx);
+                    sky.draw(device, ctx);
+                });
+        }
+    }
 }

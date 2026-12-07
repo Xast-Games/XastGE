@@ -13,6 +13,7 @@ pub mod registry;
 pub mod material;
 pub mod pass;
 pub mod draw_context;
+pub mod shader;
 pub mod shader_resource;
 pub use crate::mesh;
 pub mod atmosphere;
@@ -66,6 +67,7 @@ impl flecs_ecs::addons::Module for RenderModule {
         world.import::<registry::RenderRegistryModule>();
         world.import::<camera::CameraModule>();
         world.import::<lighting::LightingModule>();
+        world.import::<atmosphere::AtmosphereModule>();
         world.import::<tonemap::TonemapModule>();
     }
 }

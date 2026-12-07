@@ -230,6 +230,33 @@ pub fn build_orthographic_uniform(
     }
 }
 
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct MainView {
+    pub position: Vec3,
+    pub view_proj: Mat4,
+    pub exposure: f32,
+}
+
+impl MainView {
+    pub fn new(camera: &Camera, projection: &PerspectiveCamera, transform: &GlobalTransform) -> MainView {
+        MainView {
+            position:  transform.translation(),
+            view_proj: build_perspective_uniform(camera, projection, transform).view_proj,
+            exposure:  projection.exposure,
+        }
+    }
+}
+
+impl Default for MainView {
+    fn default() -> Self {
+        MainView {
+            position:  Vec3::ZERO,
+            view_proj: Mat4::IDENTITY,
+            exposure:  1.0,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Zeroable, Pod)]
 pub struct CameraUniform {
@@ -253,7 +280,7 @@ mod module {
     use flecs_ecs::prelude::*;
 
     use crate::{
-        Render, Update,
+        Render, RenderShadows, Update,
         app::{RenderSlot, window::WindowSize},
         math::{GlobalTransform, TransformModule},
         render::registry::{RenderRegistry, RenderRegistryModule},
@@ -268,6 +295,20 @@ mod module {
         fn module(world: &World) {
             world.import::<TransformModule>();
             world.import::<RenderRegistryModule>();
+
+            world.component::<MainView>().add_trait::<flecs::Singleton>();
+            world.set(MainView::default());
+
+            let views = world.query::<(&Camera, &PerspectiveCamera, &GlobalTransform)>().build();
+            world.system_named::<&mut MainView>("Pick main view")
+                .kind(RenderShadows)
+                .each(move |main| {
+                    let mut first = None;
+                    views.each(|(camera, projection, transform)| {
+                        first.get_or_insert_with(|| MainView::new(camera, projection, transform));
+                    });
+                    *main = first.unwrap_or_default();
+                });
 
             let orthographic = world.query::<&mut OrthographicCamera>()
                 .with(Camera::id())

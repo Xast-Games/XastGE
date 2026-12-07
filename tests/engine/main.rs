@@ -6,7 +6,9 @@ mod world;
 #[cfg(feature = "render")]
 mod render {
     mod atmosphere;
+    mod camera;
     mod lighting;
+    mod shaders;
     mod texture;
     mod tonemap;
 }

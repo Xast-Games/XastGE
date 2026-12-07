@@ -1,15 +1,3 @@
-struct Cascade {
-    view_proj: mat4x4<f32>,
-    offsets: vec4<f32>,
-}
-
-struct Light {
-    cascades: array<Cascade, 4>,
-    sun: vec4<f32>,
-    color: vec4<f32>,
-    shadows: vec4<f32>,
-}
-
 struct Caster {
     transform: mat4x4<f32>,
     cascade: vec4<u32>,

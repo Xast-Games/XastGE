@@ -158,3 +158,16 @@ fn snapping_keeps_the_focus_within_one_texel() {
         }
     }
 }
+
+#[test]
+fn environment_matches_the_shader_layout() {
+    assert_eq!(size_of::<EnvironmentUniform>(), 3 * 16);
+    assert_eq!(size_of::<SunUniform>(), SHADOW_CASCADES * 80 + 3 * 16);
+}
+
+#[test]
+fn shared_wgsl_follows_the_rust_limits() {
+    let source = lights_wgsl();
+    assert!(source.contains(&format!("const CASCADES: u32 = {SHADOW_CASCADES}u;")));
+    assert!(source.contains(&format!("const MAX_LIGHTS: u32 = {MAX_LIGHTS}u;")));
+}

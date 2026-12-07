@@ -70,7 +70,7 @@ impl RenderRegistry {
                     bindings: &bindings,
                     label: &pretty_type_name::pretty_type_name::<M>(),
                     vertex_layout: M::vertex_layout(),
-                    surface_formats:     &[super::SCENE_FORMAT],
+                    surface_formats: &[super::SCENE_FORMAT],
                     blend_state: M::blend_state(),
                     depth_write_enabled: M::depth_write_enabled(),
                     depth_compare: M::depth_compare(),

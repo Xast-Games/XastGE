@@ -1,22 +1,3 @@
-struct Atmosphere {
-    inverse_view_proj: mat4x4<f32>,
-    camera: vec4<f32>,
-    sun: vec4<f32>,
-    sun_color: vec4<f32>,
-    rayleigh: vec4<f32>,
-    mie: vec4<f32>,
-    ozone: vec4<f32>,
-    planet: vec4<f32>,
-    ground: vec4<f32>,
-}
-
-struct Environment {
-    sky: vec4<f32>,
-    ground: vec4<f32>,
-    sun: vec4<f32>,
-}
-
-const PI: f32 = 3.14159265;
 const SUN_LIMIT: f32 = 30000.0;
 
 @group(0) @binding(0) var<uniform> atmosphere: Atmosphere;
@@ -36,12 +17,6 @@ fn vertex(@builtin(vertex_index) index: u32) -> VertexOutput {
     out.ndc = corner * 2.0 - 1.0;
     out.clip_position = vec4<f32>(out.ndc, 1.0, 1.0);
     return out;
-}
-
-fn sky_uv(dir: vec3<f32>) -> vec2<f32> {
-    let latitude = asin(clamp(dir.y, -1.0, 1.0));
-    let v = 0.5 + 0.5 * sign(latitude) * sqrt(abs(latitude) / (PI * 0.5));
-    return vec2<f32>(atan2(dir.z, dir.x) / (2.0 * PI) + 0.5, v);
 }
 
 @fragment
