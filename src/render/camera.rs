@@ -89,6 +89,7 @@ impl Camera {
 pub struct PerspectiveCamera {
     pub fovy: f32,
     pub aspect: f32,
+    pub exposure: f32,
 }
 
 impl Default for PerspectiveCamera {
@@ -96,6 +97,7 @@ impl Default for PerspectiveCamera {
         Self {
             fovy: 45.0f32.to_radians(),
             aspect: 16.0 / 9.0,
+            exposure: 1.0,
         }
     }
 }
@@ -105,6 +107,7 @@ impl PerspectiveCamera {
         Self {
             fovy: fovy_deg.to_radians(),
             aspect,
+            ..Default::default()
         }
     }
 

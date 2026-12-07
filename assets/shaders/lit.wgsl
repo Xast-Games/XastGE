@@ -10,11 +10,16 @@ struct CameraUniform {
     view_proj: mat4x4<f32>,
 }
 
-struct Light {
+struct Cascade {
     view_proj: mat4x4<f32>,
+    offsets: vec4<f32>,
+}
+
+struct Light {
+    cascades: array<Cascade, 4>,
     sun: vec4<f32>,
-    params: vec4<f32>,
     color: vec4<f32>,
+    shadows: vec4<f32>,
 }
 
 struct PointLight {
@@ -25,12 +30,21 @@ struct PointLight {
 }
 
 struct Lights {
-    sky: vec4<f32>,
-    ground: vec4<f32>,
+    ambient: vec4<f32>,
     fog: vec4<f32>,
     count: vec4<u32>,
     items: array<PointLight, 32>,
 }
+
+struct Environment {
+    sky: vec4<f32>,
+    ground: vec4<f32>,
+    sun: vec4<f32>,
+}
+
+const PI: f32 = 3.14159265;
+const CASCADES: i32 = 4;
+const CASCADE_BLEND: f32 = 0.85;
 
 const OCCLUSION_FLOOR: f32 = 0.2;
 
@@ -46,7 +60,13 @@ const OCCLUSION_FLOOR: f32 = 0.2;
 @group(1) @binding(0) var<uniform> cam_uniform: CameraUniform;
 @group(2) @binding(0) var<uniform> light: Light;
 @group(2) @binding(1) var<uniform> lights: Lights;
-@group(3) @binding(0) var shadow_map: texture_depth_2d;
+@group(2) @binding(2) var<uniform> environment: Environment;
+@group(2) @binding(3) var sky_view: texture_2d<f32>;
+@group(2) @binding(4) var sky_sampler: sampler;
+@group(3) @binding(0) var shadow_map_0: texture_depth_2d;
+@group(3) @binding(1) var shadow_map_1: texture_depth_2d;
+@group(3) @binding(2) var shadow_map_2: texture_depth_2d;
+@group(3) @binding(3) var shadow_map_3: texture_depth_2d;
 
 var<push_constant> transform: mat4x4<f32>;
 
@@ -88,31 +108,59 @@ fn vertex(input: VertexInput) -> VertexOutput {
     return out;
 }
 
-fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
-    if light.params.w < 0.5 {
-        return 1.0;
+fn stored_depth(cascade: i32, texel: vec2<i32>) -> f32 {
+    switch cascade {
+        case 0: { return textureLoad(shadow_map_0, texel, 0); }
+        case 1: { return textureLoad(shadow_map_1, texel, 0); }
+        case 2: { return textureLoad(shadow_map_2, texel, 0); }
+        default: { return textureLoad(shadow_map_3, texel, 0); }
     }
+}
 
-    let clip = light.view_proj * vec4<f32>(world + n * light.params.z, 1.0);
+fn cascade_position(cascade: i32, world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let c = light.cascades[cascade];
+    let clip = c.view_proj * vec4<f32>(world + n * c.offsets.y, 1.0);
     let ndc = clip.xyz / clip.w;
-    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || ndc.z > 1.0 {
-        return 1.0;
-    }
+    return vec4<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z, max(abs(ndc.x), abs(ndc.y)));
+}
 
-    let size = vec2<i32>(textureDimensions(shadow_map));
-    let center = vec2<i32>(uv * vec2<f32>(size));
-    let depth = ndc.z - light.params.y;
+fn cascade_shadow(cascade: i32, position: vec4<f32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(shadow_map_0));
+    let center = vec2<i32>(position.xy * vec2<f32>(size));
+    let depth = position.z - light.cascades[cascade].offsets.x;
 
     var lit = 0.0;
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
             let texel = clamp(center + vec2<i32>(x, y), vec2<i32>(0), size - vec2<i32>(1));
-            let stored = textureLoad(shadow_map, texel, 0);
-            lit = lit + select(0.0, 1.0, depth <= stored);
+            lit = lit + select(0.0, 1.0, depth <= stored_depth(cascade, texel));
         }
     }
     return lit / 9.0;
+}
+
+fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if light.shadows.x < 0.5 {
+        return 1.0;
+    }
+
+    let edge = 1.0 - 4.0 * light.shadows.y;
+    for (var cascade = 0; cascade < CASCADES; cascade = cascade + 1) {
+        let position = cascade_position(cascade, world, n);
+        if position.w < edge && position.z <= 1.0 {
+            let lit = cascade_shadow(cascade, position);
+            let fade = smoothstep(CASCADE_BLEND * edge, edge, position.w);
+            if fade <= 0.0 {
+                return lit;
+            }
+            if cascade == CASCADES - 1 {
+                return mix(lit, 1.0, fade);
+            }
+            let next = cascade_position(cascade + 1, world, n);
+            return mix(lit, cascade_shadow(cascade + 1, next), fade);
+        }
+    }
+    return 1.0;
 }
 
 fn blinn(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, roughness: f32) -> f32 {
@@ -146,6 +194,29 @@ fn local_light(index: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo:
     return radiance * n_dot_l * (albedo + vec3<f32>(blinn(n, l, v, roughness)));
 }
 
+fn fog_amount(world: vec3<f32>) -> f32 {
+    let ray = world - cam_uniform.position;
+    let falloff = lights.fog.z;
+    let near = lights.fog.x * exp(-falloff * (cam_uniform.position.y - lights.fog.y));
+    let rise = max(falloff * ray.y, -80.0);
+    var spread = 1.0;
+    if abs(rise) > 1e-4 {
+        spread = (1.0 - exp(-rise)) / rise;
+    }
+    return clamp(1.0 - exp(-near * length(ray) * spread), 0.0, 1.0);
+}
+
+fn sky_uv(dir: vec3<f32>) -> vec2<f32> {
+    let latitude = asin(clamp(dir.y, -1.0, 1.0));
+    let v = 0.5 + 0.5 * sign(latitude) * sqrt(abs(latitude) / (PI * 0.5));
+    return vec2<f32>(atan2(dir.z, dir.x) / (2.0 * PI) + 0.5, v);
+}
+
+fn fog_color(world: vec3<f32>) -> vec3<f32> {
+    let dir = normalize(world - cam_uniform.position);
+    return textureSampleLevel(sky_view, sky_sampler, sky_uv(vec3<f32>(dir.x, max(dir.y, 0.0), dir.z)), 0.0).rgb;
+}
+
 @fragment
 fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let world = input.world;
@@ -173,12 +244,12 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     let occlusion = mix(OCCLUSION_FLOOR, 1.0, textureSample(occlusion_tex, occlusion_sampler, uv).r);
 
     let sun_dir = normalize(light.sun.xyz);
-    let sun_color = light.color.rgb * light.sun.w;
+    let sun_color = light.color.rgb * light.sun.w * environment.sun.rgb;
     let n_dot_l = max(dot(n, sun_dir), 0.0);
     let shadow = shadow_factor(world, n);
     let sun = sun_color * n_dot_l * shadow;
 
-    let ambient = mix(lights.ground.rgb, lights.sky.rgb, n.y * 0.5 + 0.5) * lights.sky.w * occlusion;
+    let ambient = mix(environment.ground.rgb, environment.sky.rgb, n.y * 0.5 + 0.5) * lights.ambient.x * occlusion;
 
     var color = albedo * (sun * 0.9 + ambient) + sun * blinn(n, sun_dir, v, roughness);
 
@@ -187,9 +258,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
         color = color + local_light(i, world, n, v, albedo, roughness);
     }
 
-    let view_distance = length(world - cam_uniform.position);
-    let fog = 1.0 - exp(-view_distance * lights.fog.w);
-    color = mix(color, lights.fog.rgb, clamp(fog, 0.0, 1.0));
+    color = mix(color, fog_color(world), fog_amount(world));
 
     return vec4<f32>(color, 1.0);
 }

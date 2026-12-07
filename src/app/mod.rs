@@ -12,7 +12,7 @@ use crate::render::Canvas;
 use crate::render::draw_context::DrawContext;
 use crate::render::types::GpuColor;
 use crate::{
-    Render, RenderOverlay, RenderShadows, Setup, Update, 
+    Render, RenderOverlay, RenderPostProcess, RenderShadows, Setup, Update, 
     app::{
         helper::{GameLoopCallbacks, game_loop},
         input::{Keyboard, Mouse},
@@ -38,6 +38,7 @@ pub struct EcsPipelines {
     update_pipeline: Entity,
     shadow_pipeline: Entity,
     render_pipeline: Entity,
+    post_process_pipeline: Entity,
     overlay_pipeline: Entity,
 }
 
@@ -62,6 +63,11 @@ impl EcsPipelines {
             render_pipeline: world.pipeline()
                 .with(System)
                 .with(Render)
+                .build()
+                .id(),
+            post_process_pipeline: world.pipeline()
+                .with(System)
+                .with(RenderPostProcess)
                 .build()
                 .id(),
             overlay_pipeline: world.pipeline()
@@ -308,9 +314,9 @@ impl XastGE {
                         }
                     };
 
-                    if let Some(canvas) = &canvas {
+                    if canvas.is_some() {
                         let clear = g.game.world.get::<&ClearColor>(|c| c.0);
-                        draw_ctx.clear(canvas, device.depth_texture(), clear);
+                        draw_ctx.clear(device.scene_texture(), device.depth_texture(), clear);
                     }
 
                     g.game.world.set(RenderSlot {
@@ -323,6 +329,7 @@ impl XastGE {
                     g.game.world.run_pipeline_time(g.game.pipelines.render_pipeline, 0.0);
                     // RenderSlot is still fully populated (device + canvas + draw_context) here.
                     plugin::run_phase(&g.game.world, XastPhase::Render, 0.0);
+                    g.game.world.run_pipeline_time(g.game.pipelines.post_process_pipeline, 0.0);
                     g.game.world.run_pipeline_time(g.game.pipelines.overlay_pipeline, 0.0);
 
                     let (device, draw_ctx, canvas) = g.game.world

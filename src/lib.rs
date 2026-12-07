@@ -37,6 +37,9 @@ pub struct RenderShadows;
 #[derive(Component)]
 pub struct Render;
 
+#[derive(Component)]
+pub struct RenderPostProcess;
+
 /// Runs after native and plugin `Render` systems.
 #[derive(Component)]
 pub struct RenderOverlay;

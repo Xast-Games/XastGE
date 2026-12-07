@@ -10,7 +10,7 @@ pub mod tinted;
 
 pub use color::ColorMaterial;
 pub use lit::{LitMaps, LitMaterial, LitParams};
-pub use skybox::SkyboxMaterial;
+pub use skybox::{SkyParams, SkyboxMaterial};
 pub use terrain::{TerrainMaterial, TerrainTextureError, TerrainTextures};
 pub use tinted::TintedTextureMaterial;
 
@@ -156,8 +156,8 @@ mod draw {
         )>(&format!("Draw {material}"))
             .kind(Render)
             .each(move |(slot, registry, lighting)| {
-                let (device, canvas, ctx) = slot.parts_mut();
-                let canvases: &[&dyn RenderSurface] = &[canvas];
+                let (device, _, ctx) = slot.parts_mut();
+                let canvases: &[&dyn RenderSurface] = &[device.scene_texture()];
                 let mut pass = ctx.render_pass(canvases, device.depth_texture(), Operations {
                     load:  M::load_op(),
                     store: M::store_op(),

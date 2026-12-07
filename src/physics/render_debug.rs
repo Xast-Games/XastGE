@@ -212,8 +212,8 @@ impl Module for PhysicsRenderDebugModule {
             .each(move |(slot, registry, debug_lines)| {
                 debug_lines.upload(slot.device(), registry);
 
-                let (device, canvas, ctx) = slot.parts_mut();
-                let canvases: &[&dyn RenderSurface] = &[canvas];
+                let (device, _, ctx) = slot.parts_mut();
+                let canvases: &[&dyn RenderSurface] = &[device.scene_texture()];
                 let mut render_pass = ctx.render_pass(
                     canvases,
                     device.depth_texture(),

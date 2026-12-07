@@ -35,8 +35,8 @@ impl<'a> ComputePass<'a> {
         }
 
         self.pass.dispatch_workgroups(
-            descriptor.size.x / 16, 
-            descriptor.size.y / 16, 
+            descriptor.size.x.div_ceil(16),
+            descriptor.size.y.div_ceil(16),
             1,
         );
     }
@@ -77,6 +77,10 @@ impl<'a> RenderPass<'a> {
     /// Must lie within the render target.
     pub fn set_scissor(&mut self, x: u32, y: u32, width: u32, height: u32) {
         self.pass.set_scissor_rect(x, y, width, height);
+    }
+
+    pub fn draw_vertices(&mut self, vertices: std::ops::Range<u32>) {
+        self.pass.draw(vertices, 0..1);
     }
 
     pub fn draw_indexed_buffers(

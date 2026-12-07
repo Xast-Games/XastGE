@@ -1,11 +1,14 @@
 use std::sync::OnceLock;
 
+use bytemuck::{Pod, Zeroable};
 use flecs_ecs::macros::Component;
+use glam::Vec2;
 
 use crate::{
     mesh::Vertex,
     render::{
         RenderDevice,
+        buffer::{BufferHandle, BufferResourceDescriptor},
         include_wgsl,
         registry::RenderRegistry,
         shader_resource::{ShaderResource, ShaderResourceLayout},
@@ -16,15 +19,38 @@ use crate::{
 
 use super::Material;
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct SkyParams {
+    pub brightness: f32,
+    pub sun_boost: f32,
+    pub _padding: Vec2,
+}
+
+impl Default for SkyParams {
+    fn default() -> Self {
+        SkyParams {
+            brightness: 1.0,
+            sun_boost:  8.0,
+            _padding:   Vec2::ZERO,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Component)]
 pub struct SkyboxMaterial {
     cubemap: TextureHandle,
+    params: BufferHandle,
     resource: OnceLock<ShaderResource>,
 }
 
 impl SkyboxMaterial {
-    pub fn new(cubemap: TextureHandle) -> Self {
-        Self { cubemap, resource: OnceLock::new() }
+    pub fn new(cubemap: TextureHandle, params: SkyParams, render_device: &RenderDevice, registry: &mut RenderRegistry) -> Self {
+        let params = registry
+            .new_buffer::<SkyParams>(render_device, 1, BufferUsages::UNIFORM)
+            .and_then_mut(registry, |b| b.fill(render_device, 0, std::slice::from_ref(&params)));
+
+        Self { cubemap, params, resource: OnceLock::new() }
     }
 }
 
@@ -48,6 +74,10 @@ impl Material for SkyboxMaterial {
                 view_dimension: TextureViewDimension::Cube,
                 format: Texture::DEFAULT_FORMAT,
             })
+            .with_buffer(&BufferResourceDescriptor {
+                visibility:  ShaderStages::FRAGMENT,
+                buffer_type: BufferBindingType::Uniform,
+            })
             .build(render_device)
     }
 
@@ -62,6 +92,7 @@ impl Material for SkyboxMaterial {
                     registry.get_texture(self.cubemap).unwrap(),
                     TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
                 )
+                .with_buffer(registry.get_buffer(self.params).unwrap())
                 .build(
                     render_device,
                     &Self::shader_resource_layout(render_device),

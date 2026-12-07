@@ -9,6 +9,7 @@ use crate::{
 
 use super::{
     RenderDevice,
+    atmosphere::Sky,
     buffer::{BufferHandle, BufferResourceDescriptor},
     registry::RenderRegistry,
     shader_resource::{ShaderResource, ShaderResourceLayout},
@@ -22,19 +23,21 @@ pub use module::{LightingModule, cast_shadows};
 pub const MAX_LIGHTS: usize = 32;
 pub const INTENSITY_SCALE: f32 = 0.004;
 pub const SHADOW_RESOLUTION: u32 = 2048;
+pub const SHADOW_CASCADES: usize = 4;
+pub const SHADOW_REACH: f32 = 4000.0;
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ShadowSettings {
-    pub extent: f32,
-    pub depth_bias: f32,
+    pub extents: [f32; SHADOW_CASCADES],
+    pub depth_bias_texels: f32,
     pub normal_offset_texels: f32,
 }
 
 impl Default for ShadowSettings {
     fn default() -> Self {
         ShadowSettings {
-            extent:               150.0,
-            depth_bias:           0.1,
+            extents:              [8.0, 24.0, 72.0, 220.0],
+            depth_bias_texels:    1.0,
             normal_offset_texels: 1.5,
         }
     }
@@ -42,21 +45,56 @@ impl Default for ShadowSettings {
 
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct LitEnvironment {
-    pub sky: Vec3,
-    pub ground: Vec3,
     pub ambient: f32,
-    pub fog_color: Vec3,
     pub fog_density: f32,
+    pub fog_height: f32,
+    pub fog_falloff: f32,
 }
 
 impl Default for LitEnvironment {
     fn default() -> Self {
         LitEnvironment {
-            sky:         Vec3::new(0.55, 0.68, 0.85),
-            ground:      Vec3::new(0.25, 0.22, 0.18),
-            ambient:     0.4,
-            fog_color:   Vec3::new(0.55, 0.68, 0.85),
+            ambient:     1.0,
             fog_density: 0.00012,
+            fog_height:  0.0,
+            fog_falloff: 0.0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct ShadowCascade {
+    pub view_proj: Mat4,
+    pub offsets: Vec4,
+}
+
+impl ShadowCascade {
+    pub fn new(view: Mat4, focus: Vec3, extent: f32, shadows: &ShadowSettings) -> ShadowCascade {
+        let half = extent.max(1.0);
+        let texel = 2.0 * half / SHADOW_RESOLUTION as f32;
+        let snap = |v: f32| (v / texel).round() * texel;
+        let x = snap(focus.x);
+        let y = snap(focus.y);
+        let depth = -focus.z;
+        let reach = half + SHADOW_REACH;
+        let proj = Mat4::orthographic_rh(x - half, x + half, y - half, y + half, depth - reach, depth + reach);
+
+        ShadowCascade {
+            view_proj: proj * view,
+            offsets:   Vec4::new(
+                shadows.depth_bias_texels * texel / (2.0 * reach),
+                shadows.normal_offset_texels * texel,
+                texel,
+                half,
+            ),
+        }
+    }
+
+    pub fn none() -> ShadowCascade {
+        ShadowCascade {
+            view_proj: Mat4::IDENTITY,
+            offsets:   Vec4::ZERO,
         }
     }
 }
@@ -64,49 +102,47 @@ impl Default for LitEnvironment {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct SunUniform {
-    pub view_proj: Mat4,
+    pub cascades: [ShadowCascade; SHADOW_CASCADES],
     pub sun: Vec4,
-    pub params: Vec4,
     pub color: Vec4,
+    pub shadows: Vec4,
 }
 
 impl SunUniform {
     pub fn new(sun: &Sunlight, transform: &GlobalTransform, shadows: &ShadowSettings, focus: Vec3) -> SunUniform {
         let dir = (transform.rotation() * Vec3::Z).normalize_or(Vec3::Y);
-        let resolution = SHADOW_RESOLUTION as f32;
-        let half = shadows.extent.max(10.0);
-        let center = Vec3::new(focus.x, 0.0, focus.z);
         let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
-
         let view = Mat4::look_at_rh(dir, Vec3::ZERO, up);
-        let texel = 2.0 * half / resolution;
-        let p = view.transform_point3(center);
-        let (sx, sy) = ((p.x / texel).round() * texel, (p.y / texel).round() * texel);
-        let depth = -p.z;
-        let reach = half + 4000.0;
-        let proj = Mat4::orthographic_rh(sx - half, sx + half, sy - half, sy + half, depth - reach, depth + reach);
+        let center = view.transform_point3(focus);
 
         SunUniform {
-            view_proj: proj * view,
-            sun:       dir.extend(sun.strength),
-            params:    Vec4::new(
-                1.0 / resolution,
-                shadows.depth_bias / (2.0 * reach),
-                shadows.normal_offset_texels * texel,
+            cascades: shadows.extents.map(|extent| ShadowCascade::new(view, center, extent, shadows)),
+            sun:      dir.extend(sun.strength),
+            color:    sun.color.extend(1.0),
+            shadows:  Vec4::new(
                 if sun.shadows { 1.0 } else { 0.0 },
+                1.0 / SHADOW_RESOLUTION as f32,
+                0.0,
+                0.0,
             ),
-            color:     sun.color.extend(1.0),
         }
     }
 
     pub fn none() -> SunUniform {
         SunUniform {
-            view_proj: Mat4::IDENTITY,
-            sun:       Vec4::new(0.0, 1.0, 0.0, 0.0),
-            params:    Vec4::ZERO,
-            color:     Vec4::ZERO,
+            cascades: [ShadowCascade::none(); SHADOW_CASCADES],
+            sun:      Vec4::new(0.0, 1.0, 0.0, 0.0),
+            color:    Vec4::ZERO,
+            shadows:  Vec4::ZERO,
         }
     }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct ShadowCaster {
+    pub transform: Mat4,
+    pub cascade: UVec4,
 }
 
 #[repr(C)]
@@ -141,8 +177,7 @@ impl GpuLight {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct LightsUniform {
-    pub sky: Vec4,
-    pub ground: Vec4,
+    pub ambient: Vec4,
     pub fog: Vec4,
     pub count: UVec4,
     pub lights: [GpuLight; MAX_LIGHTS],
@@ -159,9 +194,8 @@ impl LightsUniform {
         nearest.truncate(MAX_LIGHTS);
 
         let mut uniform = LightsUniform::zeroed();
-        uniform.sky = environment.sky.extend(environment.ambient);
-        uniform.ground = environment.ground.extend(0.0);
-        uniform.fog = environment.fog_color.extend(environment.fog_density);
+        uniform.ambient = Vec4::new(environment.ambient, 0.0, 0.0, 0.0);
+        uniform.fog = Vec4::new(environment.fog_density, environment.fog_height, environment.fog_falloff, 0.0);
         uniform.count = UVec4::new(nearest.len() as u32, 0, 0, 0);
         for (slot, (light, transform)) in uniform.lights.iter_mut().zip(nearest) {
             *slot = GpuLight::new(light, transform);
@@ -172,9 +206,10 @@ impl LightsUniform {
 
 #[derive(Component)]
 pub struct Lighting {
-    shadow_map: Texture,
+    shadow_maps: [Texture; SHADOW_CASCADES],
     sun: BufferHandle,
     lights: BufferHandle,
+    sky: Sky,
     resource: ShaderResource,
     shadow_resource: ShaderResource,
     casts_shadows: bool,
@@ -182,27 +217,31 @@ pub struct Lighting {
 
 impl Lighting {
     pub fn new(render_device: &RenderDevice, registry: &mut RenderRegistry) -> Lighting {
-        let shadow_map = Texture::new(render_device, TextureDescriptor {
+        let shadow_maps = std::array::from_fn(|cascade| Texture::new(render_device, TextureDescriptor {
             width:  SHADOW_RESOLUTION,
             height: SHADOW_RESOLUTION,
             format: TextureFormat::Depth32Float,
             usage:  TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-            label:  "Shadow map".to_owned(),
+            label:  format!("Shadow cascade {cascade}"),
             ..Default::default()
-        });
+        }));
 
         let sun = registry.new_buffer::<SunUniform>(render_device, 1, BufferUsages::UNIFORM);
         let lights = registry.new_buffer::<LightsUniform>(render_device, 1, BufferUsages::UNIFORM);
+        let sky = Sky::new(render_device, registry);
 
         let resource = ShaderResource::builder()
             .with_buffer(registry.get_buffer(sun).expect("Sun buffer was just created"))
             .with_buffer(registry.get_buffer(lights).expect("Lights buffer was just created"))
+            .with_buffer(registry.get_buffer(sky.environment()).expect("Sky environment buffer was just created"))
+            .with_texture(sky.view(), TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER)
             .build(render_device, &Lighting::layout(render_device));
-        let shadow_resource = ShaderResource::builder()
-            .with_texture(&shadow_map, TextureResourceUsage::TEXTURE)
+        let shadow_resource = shadow_maps
+            .iter()
+            .fold(ShaderResource::builder(), |builder, map| builder.with_texture(map, TextureResourceUsage::TEXTURE))
             .build(render_device, &Lighting::shadow_layout(render_device));
 
-        Lighting { shadow_map, sun, lights, resource, shadow_resource, casts_shadows: false }
+        Lighting { shadow_maps, sun, lights, sky, resource, shadow_resource, casts_shadows: false }
     }
 
     pub fn layout(render_device: &RenderDevice) -> ShaderResourceLayout {
@@ -216,19 +255,25 @@ impl Lighting {
                 visibility:  ShaderStages::FRAGMENT,
                 buffer_type: BufferBindingType::Uniform,
             })
+            .with_buffer(&BufferResourceDescriptor {
+                visibility:  ShaderStages::FRAGMENT,
+                buffer_type: BufferBindingType::Uniform,
+            })
+            .with_texture(&Sky::view_descriptor(TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER))
             .build(render_device)
     }
 
     pub fn shadow_layout(render_device: &RenderDevice) -> ShaderResourceLayout {
-        ShaderResourceLayout::builder()
-            .with_label("Shadow map")
-            .with_texture(&TextureResourceDescriptor {
-                usage:                TextureResourceUsage::TEXTURE,
-                sample_type:          Some(TextureSampleType::Depth),
-                sampler_binding_type: None,
-                dimension:            TextureDimension::D2,
-                view_dimension:       TextureViewDimension::D2,
-                format:               TextureFormat::Depth32Float,
+        (0..SHADOW_CASCADES)
+            .fold(ShaderResourceLayout::builder().with_label("Shadow maps"), |builder, _| {
+                builder.with_texture(&TextureResourceDescriptor {
+                    usage:                TextureResourceUsage::TEXTURE,
+                    sample_type:          Some(TextureSampleType::Depth),
+                    sampler_binding_type: None,
+                    dimension:            TextureDimension::D2,
+                    view_dimension:       TextureViewDimension::D2,
+                    format:               TextureFormat::Depth32Float,
+                })
             })
             .build(render_device)
     }
@@ -254,8 +299,12 @@ impl Lighting {
         &self.shadow_resource
     }
 
-    pub fn shadow_map(&self) -> &Texture {
-        &self.shadow_map
+    pub fn sky(&self) -> &Sky {
+        &self.sky
+    }
+
+    pub fn shadow_maps(&self) -> &[Texture] {
+        &self.shadow_maps
     }
 
     pub fn casts_shadows(&self) -> bool {
@@ -266,17 +315,17 @@ impl Lighting {
 #[cfg(feature = "app")]
 mod module {
     use flecs_ecs::prelude::*;
-    use glam::Vec3;
 
     use crate::{
-        RenderShadows, Setup, Update,
-        app::{ClearColor, RenderSlot},
+        Render, RenderShadows, Setup,
+        app::RenderSlot,
         light::{LightSource, Sunlight},
         math::{GlobalTransform, TransformModule},
         mesh::MeshHandle,
         render::{
             Drawable, RenderDevice, RenderSurface,
-            camera::PerspectiveCamera,
+            atmosphere::{Atmosphere, AtmosphereUniform},
+            camera::{Camera, CameraUniform, PerspectiveCamera, build_perspective_uniform},
             include_wgsl,
             material::Material,
             pass::RenderPass,
@@ -303,6 +352,9 @@ mod module {
             world.component::<LitEnvironment>().add_trait::<flecs::Singleton>();
             world.set(LitEnvironment::default());
 
+            world.component::<Atmosphere>().add_trait::<flecs::Singleton>();
+            world.set(Atmosphere::default());
+
             world.component::<Lighting>().add_trait::<flecs::Singleton>();
 
             let w = world.clone();
@@ -315,23 +367,7 @@ mod module {
                     w.set(Lighting::new(slot.device(), registry));
                 });
 
-            world.system_named::<(
-                &LitEnvironment,
-                &mut ClearColor,
-            )>("Clear with sky color")
-                .kind(Update)
-                .each(|(environment, clear)| {
-                    clear.0 = GpuColor {
-                        r: environment.sky.x as f64,
-                        g: environment.sky.y as f64,
-                        b: environment.sky.z as f64,
-                        a: 1.0,
-                    };
-                });
-
-            let cameras = world.query::<&GlobalTransform>()
-                .with(PerspectiveCamera::id())
-                .build();
+            let cameras = world.query::<(&Camera, &PerspectiveCamera, &GlobalTransform)>().build();
             let suns = world.query::<(&Sunlight, &GlobalTransform)>().build();
             let sources = world.query::<(&LightSource, &GlobalTransform)>().build();
 
@@ -341,14 +377,16 @@ mod module {
                 &mut Lighting,
                 &ShadowSettings,
                 &LitEnvironment,
+                &Atmosphere,
             )>("Upload lights")
                 .kind(RenderShadows)
-                .each(move |(slot, registry, lighting, shadows, environment)| {
-                    let mut focus = None;
-                    cameras.each(|transform| {
-                        focus.get_or_insert(transform.translation());
+                .each(move |(slot, registry, lighting, shadows, environment, atmosphere)| {
+                    let mut view = None;
+                    cameras.each(|(camera, projection, transform)| {
+                        view.get_or_insert_with(|| build_perspective_uniform(camera, projection, transform));
                     });
-                    let focus = focus.unwrap_or(Vec3::ZERO);
+                    let view = view.unwrap_or_else(CameraUniform::default);
+                    let focus = view.position;
 
                     let mut sun = None;
                     suns.each(|(light, transform)| {
@@ -364,11 +402,27 @@ mod module {
                     sources.each(|(light, transform)| lights.push((*light, *transform)));
                     let lights_uniform = LightsUniform::new(environment, focus, &lights);
 
+                    let atmosphere_uniform = AtmosphereUniform::new(atmosphere, &sun_uniform, focus, view.view_proj.inverse());
+
                     let (device, _, ctx) = slot.parts_mut();
                     lighting.write(device, registry, &sun_uniform, &lights_uniform);
+                    lighting.sky().write(device, registry, &atmosphere_uniform);
+                    lighting.sky().bake(ctx);
                     if lighting.casts_shadows {
-                        ctx.clear_depth(lighting.shadow_map());
+                        for map in lighting.shadow_maps() {
+                            ctx.clear_depth(map);
+                        }
                     }
+                });
+
+            world.system_named::<(
+                &mut RenderSlot,
+                &Lighting,
+            )>("Draw sky")
+                .kind(Render)
+                .each(|(slot, lighting)| {
+                    let (device, _, ctx) = slot.parts_mut();
+                    lighting.sky().draw(device, ctx);
                 });
         }
     }
@@ -402,16 +456,18 @@ mod module {
                 let pipeline = pipeline.get_or_insert_with(|| shadow_pipeline(device, layout));
 
                 let no_color: &[&dyn RenderSurface] = &[];
-                let mut pass = ctx.render_pass(no_color, lighting.shadow_map(), Operations {
-                    load:  LoadOp::Load,
-                    store: StoreOp::Store,
-                });
-                pass.set_pipeline(pipeline);
-                pass.set_shader_resource(0, lighting.resource());
+                for (cascade, map) in lighting.shadow_maps().iter().enumerate() {
+                    let mut pass = ctx.render_pass(no_color, map, Operations {
+                        load:  LoadOp::Load,
+                        store: StoreOp::Store,
+                    });
+                    pass.set_pipeline(pipeline);
+                    pass.set_shader_resource(0, lighting.resource());
 
-                casters.each(|(mesh, _, transform)| {
-                    shadow_draw(&mut pass, registry, mesh, transform);
-                });
+                    casters.each(|(mesh, _, transform)| {
+                        shadow_draw(&mut pass, registry, mesh, transform, cascade as u32);
+                    });
+                }
             });
     }
 
@@ -436,6 +492,7 @@ mod module {
         registry: &RenderRegistry,
         mesh: &MeshHandle<V>,
         transform: &GlobalTransform,
+        cascade: u32,
     ) {
         let Some(vertices) = registry.get_buffer(mesh.vertex_buffer()) else {
             return;
@@ -443,7 +500,10 @@ mod module {
         let Some(indices) = mesh.index_buffer().and_then(|h| registry.get_buffer(h)) else {
             return;
         };
-        pass.set_push_constants(&transform.matrix());
+        pass.set_push_constants(&ShadowCaster {
+            transform: transform.matrix(),
+            cascade:   UVec4::new(cascade, 0, 0, 0),
+        });
         pass.draw_indexed_buffers(vertices, indices, 0..mesh.count());
     }
 }

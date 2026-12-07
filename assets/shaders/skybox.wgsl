@@ -1,6 +1,13 @@
 // Material
 @group(0) @binding(0) var skybox: texture_cube<f32>;
 @group(0) @binding(1) var sky_sampler: sampler;
+@group(0) @binding(2) var<uniform> sky: SkyParams;
+
+struct SkyParams {
+    brightness: f32,
+    sun_boost: f32,
+    padding: vec2<f32>,
+}
 
 // Camera
 @group(1) @binding(0) var<uniform> cam_uniform: CameraUniform;
@@ -38,5 +45,8 @@ fn vertex(input: VertexInput) -> VertexOutput {
 
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(skybox, sky_sampler, input.dir);
+    let color = textureSample(skybox, sky_sampler, input.dir).rgb;
+    let luminance = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let glow = smoothstep(0.6, 1.0, luminance);
+    return vec4<f32>(color * sky.brightness * (1.0 + sky.sun_boost * glow * glow), 1.0);
 }

@@ -15,9 +15,11 @@ pub mod pass;
 pub mod draw_context;
 pub mod shader_resource;
 pub use crate::mesh;
+pub mod atmosphere;
 pub mod camera;
 pub mod lighting;
 pub mod model;
+pub mod tonemap;
 
 pub mod types {
     pub use wgpu::{
@@ -64,8 +66,11 @@ impl flecs_ecs::addons::Module for RenderModule {
         world.import::<registry::RenderRegistryModule>();
         world.import::<camera::CameraModule>();
         world.import::<lighting::LightingModule>();
+        world.import::<tonemap::TonemapModule>();
     }
 }
+
+pub const SCENE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 pub struct RenderDevice {
     surface: wgpu::Surface<'static>,
@@ -74,6 +79,7 @@ pub struct RenderDevice {
     config: wgpu::SurfaceConfiguration,
     size: UVec2,
     depth_texture: Option<Texture>,
+    scene_texture: Option<Texture>,
 }
 
 impl RenderDevice {
@@ -141,6 +147,7 @@ impl RenderDevice {
             config, 
             size,
             depth_texture: None,
+            scene_texture: None,
         };
 
         render_device.depth_texture = Some(Texture::new(
@@ -159,6 +166,7 @@ impl RenderDevice {
                 ..Default::default()
             },
         ));
+        render_device.scene_texture = Some(Texture::new(&render_device, scene_descriptor(render_device.size)));
 
         Ok(render_device)
     }
@@ -198,6 +206,7 @@ impl RenderDevice {
             depth_descr.height = self.config.height;
             self.depth_texture = Some(Texture::new(self, depth_descr));
         }
+        self.scene_texture = Some(Texture::new(self, scene_descriptor(new_size)));
     }
 
     /// Retrieves the current size of the render_device.
@@ -210,9 +219,24 @@ impl RenderDevice {
         self.depth_texture.as_ref().unwrap()
     }
 
+    pub fn scene_texture(&self) -> &Texture {
+        self.scene_texture.as_ref().unwrap()
+    }
+
     /// Retrieve current surface format
     pub fn surface_format(&self) -> TextureFormat {
         self.config.format
+    }
+}
+
+fn scene_descriptor(size: UVec2) -> TextureDescriptor {
+    TextureDescriptor {
+        width:  size.x,
+        height: size.y,
+        format: SCENE_FORMAT,
+        usage:  TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        label:  "Scene".to_owned(),
+        ..Default::default()
     }
 }
 

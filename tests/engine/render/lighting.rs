@@ -1,4 +1,4 @@
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3, Vec4};
 use xastge::{
     light::{Cone, LightSource, Sunlight},
     math::GlobalTransform,
@@ -21,8 +21,8 @@ fn facing(direction: Vec3) -> GlobalTransform {
     GlobalTransform(Mat4::from_quat(Quat::from_rotation_arc(Vec3::Z, direction.normalize())))
 }
 
-fn project(u: &SunUniform, p: Vec3) -> Vec3 {
-    let clip = u.view_proj * p.extend(1.0);
+fn project(cascade: &ShadowCascade, p: Vec3) -> Vec3 {
+    let clip = cascade.view_proj * p.extend(1.0);
     clip.truncate() / clip.w
 }
 
@@ -32,8 +32,8 @@ fn environment_and_lights_are_packed() {
     let uniform = LightsUniform::new(&environment, Vec3::ZERO, &[(lamp(10.0), at(Vec3::new(1.0, 2.0, 3.0)))]);
 
     assert_eq!(uniform.count.x, 1);
-    assert_eq!(uniform.sky, environment.sky.extend(environment.ambient));
-    assert_eq!(uniform.fog, environment.fog_color.extend(environment.fog_density));
+    assert_eq!(uniform.ambient.x, environment.ambient);
+    assert_eq!(uniform.fog, Vec4::new(environment.fog_density, environment.fog_height, environment.fog_falloff, 0.0));
     assert_eq!(uniform.lights[0].position, Vec3::new(1.0, 2.0, 3.0).extend(10.0));
     assert_eq!(uniform.lights[0].color.w, 1000.0 * INTENSITY_SCALE);
     assert_eq!(uniform.lights[0].cone.z, 0.0);
@@ -73,24 +73,45 @@ fn the_sun_shines_along_its_negative_z() {
     assert!((u.sun.truncate() - direction).length() < 1e-5);
     assert_eq!(u.sun.w, 1.5);
     assert_eq!(u.color.truncate(), sun().color);
-    assert_eq!(u.params.w, 1.0);
+    assert_eq!(u.shadows.x, 1.0);
+    assert_eq!(u.shadows.y, 1.0 / SHADOW_RESOLUTION as f32);
 }
 
 #[test]
 fn no_sun_means_no_direct_light_and_no_shadows() {
     let u = SunUniform::none();
     assert_eq!(u.sun.w, 0.0);
-    assert_eq!(u.params.w, 0.0);
+    assert_eq!(u.shadows.x, 0.0);
 }
 
 #[test]
-fn focus_lands_in_the_middle_of_the_shadow_map() {
+fn focus_lands_in_the_middle_of_every_cascade() {
     let placement = facing(Vec3::new(0.45, 0.8, 0.3));
-    let u = SunUniform::new(&sun(), &placement, &ShadowSettings::default(), Vec3::new(1234.0, 50.0, -777.0));
-    let ndc = project(&u, Vec3::new(1234.0, 0.0, -777.0));
+    let focus = Vec3::new(1234.0, 50.0, -777.0);
+    let u = SunUniform::new(&sun(), &placement, &ShadowSettings::default(), focus);
 
-    assert!(ndc.x.abs() < 0.01 && ndc.y.abs() < 0.01, "{ndc:?}");
-    assert!((0.0..1.0).contains(&ndc.z), "{ndc:?}");
+    for cascade in &u.cascades {
+        let ndc = project(cascade, focus);
+        assert!(ndc.x.abs() < 0.01 && ndc.y.abs() < 0.01, "{ndc:?}");
+        assert!((0.0..1.0).contains(&ndc.z), "{ndc:?}");
+    }
+}
+
+#[test]
+fn cascades_grow_away_from_the_camera() {
+    let settings = ShadowSettings::default();
+    let u = SunUniform::new(&sun(), &facing(Vec3::Y), &settings, Vec3::ZERO);
+    let texels: Vec<f32> = u.cascades.iter().map(|c| c.offsets.z).collect();
+    assert!(texels.windows(2).all(|pair| pair[0] < pair[1]), "{texels:?}");
+
+    let far = Vec3::new(settings.extents[1] * 1.5, 0.0, 0.0);
+    let inside = |cascade: &ShadowCascade| {
+        let ndc = project(cascade, far);
+        ndc.x.abs() < 1.0 && ndc.y.abs() < 1.0
+    };
+    assert!(!inside(&u.cascades[0]));
+    assert!(!inside(&u.cascades[1]));
+    assert!(inside(&u.cascades[2]));
 }
 
 #[test]
@@ -98,23 +119,29 @@ fn points_toward_the_sun_are_closer_to_the_light() {
     let direction = Vec3::new(0.45, 0.8, 0.3).normalize();
     let u = SunUniform::new(&sun(), &facing(direction), &ShadowSettings::default(), Vec3::ZERO);
 
-    let ground = project(&u, Vec3::ZERO);
-    let raised = project(&u, direction * 500.0);
-    assert!(raised.z < ground.z);
+    for cascade in &u.cascades {
+        let ground = project(cascade, Vec3::ZERO);
+        let raised = project(cascade, direction * 500.0);
+        assert!(raised.z < ground.z);
+    }
 }
 
 #[test]
-fn shadow_offsets_are_measured_in_the_world() {
+fn shadow_offsets_are_measured_in_texels() {
     let direction = Vec3::new(0.45, 0.8, 0.3).normalize();
     let settings = ShadowSettings::default();
     let u = SunUniform::new(&sun(), &facing(direction), &settings, Vec3::ZERO);
 
-    let ground = project(&u, Vec3::ZERO);
-    let lifted = project(&u, direction * settings.depth_bias);
-    assert!(((ground.z - lifted.z) - u.params.y).abs() < 1e-6, "{} vs {}", ground.z - lifted.z, u.params.y);
+    for (cascade, extent) in u.cascades.iter().zip(settings.extents) {
+        let texel = 2.0 * extent / SHADOW_RESOLUTION as f32;
+        assert!((cascade.offsets.z - texel).abs() < 1e-6);
+        assert!((cascade.offsets.y - settings.normal_offset_texels * texel).abs() < 1e-6);
 
-    let texel = 2.0 * settings.extent / SHADOW_RESOLUTION as f32;
-    assert!((u.params.z - settings.normal_offset_texels * texel).abs() < 1e-6);
+        let ground = project(cascade, Vec3::ZERO);
+        let lifted = project(cascade, direction * settings.depth_bias_texels * texel * 1000.0);
+        let shift = (ground.z - lifted.z) / 1000.0;
+        assert!((shift - cascade.offsets.x).abs() < cascade.offsets.x * 1e-3, "{shift} vs {}", cascade.offsets.x);
+    }
 }
 
 #[test]
@@ -123,9 +150,11 @@ fn snapping_keeps_the_focus_within_one_texel() {
     let texel_ndc = 2.0 / SHADOW_RESOLUTION as f32;
 
     for x in [0.0, 13.7, 999.9, -4321.2] {
-        let focus = Vec3::new(x, 0.0, x * 0.5);
+        let focus = Vec3::new(x, 3.0, x * 0.5);
         let u = SunUniform::new(&sun(), &placement, &ShadowSettings::default(), focus);
-        let ndc = project(&u, focus);
-        assert!(ndc.x.abs() <= texel_ndc && ndc.y.abs() <= texel_ndc, "{ndc:?}");
+        for cascade in &u.cascades {
+            let ndc = project(cascade, focus);
+            assert!(ndc.x.abs() <= texel_ndc && ndc.y.abs() <= texel_ndc, "{ndc:?}");
+        }
     }
 }
