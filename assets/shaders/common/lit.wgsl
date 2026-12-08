@@ -155,13 +155,16 @@ fn ambient_light(n: vec3<f32>, occlusion: f32) -> vec3<f32> {
     return mix(environment.ground.rgb, environment.sky.rgb, n.y * 0.5 + 0.5) * lights.ambient.x * occlusion;
 }
 
-fn lightmap_uv(position: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
+fn lightmap_uv(position: vec3<f32>, normal: vec3<f32>, unwrapped: vec2<f32>) -> vec2<f32> {
     let base = instance.lightmap.x;
     if base == NO_LIGHTMAP {
         return vec2<f32>(-1.0);
     }
 
     var best = lightmap_faces[base];
+    if best.normal.w > 0.5 {
+        return unwrapped * best.u.xy + best.u.zw;
+    }
     var score = dot(best.normal.xyz, normal);
     for (var i = 1u; i < LIGHTMAP_FACES; i = i + 1u) {
         let face = lightmap_faces[base + i];

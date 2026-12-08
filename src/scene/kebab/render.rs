@@ -77,18 +77,30 @@ pub struct GreyboxPiece {
     pub part: GreyboxPart,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ModelKey {
+    path: PathBuf,
+    lightmapped: bool,
+}
+
 #[derive(Component, Default)]
 pub struct ModelCache {
-    models: HashMap<PathBuf, Option<Arc<[GltfModelPiece]>>>,
+    models: HashMap<ModelKey, Option<Arc<[GltfModelPiece]>>>,
     greybox_meshes: HashMap<GreyboxKey, MeshHandle<Vertex>>,
     greybox_materials: HashMap<GreyboxLook, Option<LitMaterial>>,
 }
 
 impl ModelCache {
-    pub fn model(&mut self, path: &Path, render_device: &RenderDevice, registry: &mut RenderRegistry) -> Option<Arc<[GltfModelPiece]>> {
+    pub fn model(
+        &mut self,
+        path: &Path,
+        lightmapped: bool,
+        render_device: &RenderDevice,
+        registry: &mut RenderRegistry,
+    ) -> Option<Arc<[GltfModelPiece]>> {
         self.models
-            .entry(path.to_owned())
-            .or_insert_with(|| match load_model(path, render_device, registry) {
+            .entry(ModelKey { path: path.to_owned(), lightmapped })
+            .or_insert_with(|| match load_model(path, lightmapped, render_device, registry) {
                 Ok(pieces) => Some(Arc::from(pieces)),
                 Err(e) => {
                     log::error!("{e}");
@@ -299,7 +311,7 @@ impl Module for KebabRenderModule {
                 let device = slot.device();
 
                 models.each_entity(|entity, model_ref| {
-                    if let Some(pieces) = cache.model(&model_ref.path, device, registry) {
+                    if let Some(pieces) = cache.model(&model_ref.path, model_ref.lightmap, device, registry) {
                         spawn_pieces(&pieces, entity);
                     }
                     entity.add(ModelSpawned);

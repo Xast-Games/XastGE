@@ -1,8 +1,29 @@
 fn main() {
-    if std::env::var_os("CARGO_FEATURE_PLUGIN").is_none() {
-        return;
+    if std::env::var_os("CARGO_FEATURE_RENDER").is_some() {
+        build_xatlas();
     }
+    if std::env::var_os("CARGO_FEATURE_PLUGIN").is_some() {
+        build_scheduler();
+    }
+}
 
+fn build_xatlas() {
+    cc::Build::new()
+        .cpp(true)
+        .file("c/xatlas/xatlas.cpp")
+        .include("c/xatlas")
+        .define("XATLAS_C_API", "1")
+        .define("XA_MULTITHREADED", "0")
+        .flag_if_supported("-std=c++14")
+        .warnings(false)
+        .compile("xatlas");
+
+    println!("cargo:rerun-if-changed=c/xatlas/xatlas.cpp");
+    println!("cargo:rerun-if-changed=c/xatlas/xatlas.h");
+    println!("cargo:rerun-if-changed=c/xatlas/xatlas_c.h");
+}
+
+fn build_scheduler() {
     // Must match FLECS_DEFINES in the plugin Makefile, or struct layouts diverge from flecs_ecs's.
     let defines = [
         "FLECS_CUSTOM_BUILD", "FLECS_CPP", "FLECS_MODULE", "FLECS_SYSTEM", "FLECS_PIPELINE",

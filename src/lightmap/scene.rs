@@ -10,7 +10,8 @@ use glam::{Mat4, Vec3, Vec4};
 use crate::{
     math::GlobalTransform,
     mesh::{Mesh, Vertex},
-    render::lighting::GpuLight,
+    render::{lighting::GpuLight, model::ModelPiece},
+    unwrap::LightmapMesh,
     scene::kebab::{
         Greybox, GreyboxLook, GreyboxPart, GreyboxShape, KebabNodeInfo, KebabSceneRoot, Room, SurfaceLibrary, band_mesh,
         greybox_faces_mesh, greybox_pieces, library_of, srgb_to_linear,
@@ -18,7 +19,7 @@ use crate::{
 };
 
 use super::{
-    bake::{BakeScene, Occluder, Receiver, SunLight},
+    bake::{BakeScene, MeshReceiver, Occluder, Receiver, SunLight},
     file::fingerprint,
     layout::LightmapBox,
 };
@@ -42,6 +43,23 @@ impl GreyboxEntry {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ModelEntry {
+    pub key: String,
+    pub placement: GlobalTransform,
+    pub lightmap: LightmapMesh,
+}
+
+impl ModelEntry {
+    pub fn of(entity: EntityView<'_>, piece: &ModelPiece, lightmap: &LightmapMesh, placement: &GlobalTransform) -> Option<ModelEntry> {
+        Some(ModelEntry {
+            key:       model_key(entity, piece)?,
+            placement: *placement,
+            lightmap:  lightmap.clone(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Albedo {
     Linear(Vec3),
@@ -58,14 +76,22 @@ pub struct PendingOccluder {
 #[derive(Debug, Clone)]
 pub struct SceneSnapshot {
     pub receivers: Vec<Receiver>,
+    pub meshes: Vec<MeshReceiver>,
     pub occluders: Vec<PendingOccluder>,
     pub lamps: Vec<GpuLight>,
     pub fingerprint: u64,
 }
 
 impl SceneSnapshot {
-    pub fn new(entries: Vec<GreyboxEntry>, rooms: &[(Room, GlobalTransform)], sun_direction: Vec3, lamps: Vec<GpuLight>) -> SceneSnapshot {
+    pub fn new(
+        entries: Vec<GreyboxEntry>,
+        models: Vec<ModelEntry>,
+        rooms: &[(Room, GlobalTransform)],
+        sun_direction: Vec3,
+        lamps: Vec<GpuLight>,
+    ) -> SceneSnapshot {
         let mut receivers = Vec::new();
+        let mut meshes = Vec::new();
         let mut occluders = Vec::new();
         let mut keys = HashSet::new();
         for entry in entries {
@@ -109,8 +135,26 @@ impl SceneSnapshot {
             });
         }
 
-        let fingerprint = scene_fingerprint(&receivers, sun_direction, &lamps);
-        SceneSnapshot { receivers, occluders, lamps, fingerprint }
+        for model in models {
+            let matrix = model.placement.matrix();
+            occluders.push(PendingOccluder {
+                mesh:   model.lightmap.unwrapped.mesh.clone(),
+                matrix,
+                albedo: Albedo::Linear(model.lightmap.albedo),
+            });
+            if !keys.insert(model.key.clone()) {
+                log::warn!("Lightmap: duplicate model key `{}`, only the first one is baked", model.key);
+                continue;
+            }
+            meshes.push(MeshReceiver {
+                key:       model.key,
+                matrix,
+                unwrapped: model.lightmap.unwrapped,
+            });
+        }
+
+        let fingerprint = scene_fingerprint(&receivers, &meshes, sun_direction, &lamps);
+        SceneSnapshot { receivers, meshes, occluders, lamps, fingerprint }
     }
 
     pub fn resolve(self, sun: SunLight) -> BakeScene {
@@ -132,6 +176,7 @@ impl SceneSnapshot {
 
         BakeScene {
             receivers:   self.receivers,
+            meshes:      self.meshes,
             occluders,
             sun,
             lamps:       self.lamps,
@@ -156,6 +201,10 @@ pub fn node_key(entity: EntityView<'_>) -> Option<String> {
     None
 }
 
+pub fn model_key(entity: EntityView<'_>, piece: &ModelPiece) -> Option<String> {
+    Some(format!("{}#{}", node_key(entity.parent()?)?, piece.index))
+}
+
 pub fn axis_scale(matrix: Mat4) -> Vec3 {
     Vec3::new(
         matrix.x_axis.truncate().length(),
@@ -164,13 +213,20 @@ pub fn axis_scale(matrix: Mat4) -> Vec3 {
     )
 }
 
-pub fn scene_fingerprint(receivers: &[Receiver], sun_direction: Vec3, lamps: &[GpuLight]) -> u64 {
+pub fn scene_fingerprint(receivers: &[Receiver], meshes: &[MeshReceiver], sun_direction: Vec3, lamps: &[GpuLight]) -> u64 {
     let mut parts = Vec::new();
     for receiver in receivers {
         parts.extend(receiver.key.bytes().map(u32::from));
         parts.extend(receiver.matrix.to_cols_array().map(f32::to_bits));
         parts.extend(receiver.shape.size.to_array().map(f32::to_bits));
         parts.extend(receiver.shape.faces.map(u32::from));
+    }
+    for mesh in meshes {
+        parts.extend(mesh.key.bytes().map(u32::from));
+        parts.extend(mesh.matrix.to_cols_array().map(f32::to_bits));
+        parts.extend(mesh.unwrapped.size.to_array());
+        parts.extend(mesh.unwrapped.mesh.vertices.iter().flat_map(|vertex| vertex.lightmap.to_array().map(f32::to_bits)));
+        parts.extend(mesh.unwrapped.mesh.indices.iter().copied());
     }
     parts.extend((sun_direction * 1000.0).round().as_ivec3().to_array().map(|value| value as u32));
     for lamp in lamps {

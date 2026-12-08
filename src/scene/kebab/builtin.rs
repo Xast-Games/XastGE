@@ -33,6 +33,13 @@ pub(crate) struct RefPath {
     pub path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct ModelParams {
+    path: String,
+    #[serde(default)]
+    lightmap: bool,
+}
+
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct KebabSceneRoot {
     pub path: PathBuf,
@@ -53,6 +60,7 @@ impl KebabNodeInfo {
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct ModelRef {
     pub path: PathBuf,
+    pub lightmap: bool,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -73,11 +81,14 @@ pub struct PlayerStart {
 pub(crate) fn register(archetypes: &mut Archetypes) {
     archetypes
         .handler(MODEL_REF, |context, entity, instance| {
-            let model = instance.params::<RefPath>()?;
+            let model = instance.params::<ModelParams>()?;
             if model.path.is_empty() {
                 return Err(ArchetypeError::Invalid("model_ref has no path".to_owned()));
             }
-            entity.set(ModelRef { path: context.path(&model.path) });
+            entity.set(ModelRef {
+                path:     context.path(&model.path),
+                lightmap: model.lightmap,
+            });
             Ok(())
         })
         .handler(POINT_LIGHT, |_, entity, instance| {

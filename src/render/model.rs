@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use flecs_ecs::prelude::*;
@@ -11,6 +12,7 @@ use thiserror::Error;
 use crate::{
     math::Transform,
     mesh::{Mesh, MeshHandle, Vertex},
+    unwrap::{LightmapMesh, UNWRAP_PADDING, UNWRAP_TEXELS_PER_METRE, unwrap},
 };
 
 use super::{
@@ -20,6 +22,8 @@ use super::{
     texture::{TextureDescriptor, TextureHandle},
     types::*,
 };
+
+const FALLBACK_ALBEDO: Vec3 = Vec3::splat(0.8);
 
 #[derive(Debug, Error)]
 pub enum ModelError {
@@ -34,10 +38,17 @@ pub struct GltfModelPiece {
     pub mesh: MeshHandle<Vertex>,
     pub material: LitMaterial,
     pub transform: Transform,
+    pub lightmap: Option<LightmapMesh>,
+}
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelPiece {
+    pub index: u32,
 }
 
 pub fn load_model(
     path: impl AsRef<Path>,
+    lightmapped: bool,
     render_device: &RenderDevice,
     registry: &mut RenderRegistry,
 ) -> Result<Vec<GltfModelPiece>, ModelError> {
@@ -59,12 +70,19 @@ pub fn load_model(
         .materials()
         .map(|material| lit_material(&material, &textures, render_device, registry))
         .collect();
+    let albedos = match lightmapped {
+        true => document.materials().map(|material| material_albedo(&material, &images)).collect(),
+        false => Vec::new(),
+    };
 
     let mut loader = Loader {
+        path,
         buffers: &buffers,
         render_device,
         registry,
         materials,
+        albedos,
+        lightmapped,
         fallback: None,
         meshes: HashMap::new(),
         pieces: Vec::new(),
@@ -77,21 +95,28 @@ pub fn load_model(
 
 pub fn spawn_pieces(pieces: &[GltfModelPiece], parent: EntityView<'_>) {
     let world = parent.world();
-    for piece in pieces {
-        world
+    for (index, piece) in pieces.iter().enumerate() {
+        let entity = world
             .entity()
             .child_of(parent)
             .set(piece.mesh)
             .set(piece.material.clone())
-            .set(piece.transform);
+            .set(piece.transform)
+            .set(ModelPiece { index: index as u32 });
+        if let Some(lightmap) = &piece.lightmap {
+            entity.set(lightmap.clone());
+        }
     }
 }
 
 struct Loader<'a> {
+    path: &'a Path,
     buffers: &'a [gltf::buffer::Data],
     render_device: &'a RenderDevice,
     registry: &'a mut RenderRegistry,
     materials: Vec<LitMaterial>,
+    albedos: Vec<Vec3>,
+    lightmapped: bool,
     fallback: Option<LitMaterial>,
     meshes: HashMap<usize, Vec<GltfModelPiece>>,
     pieces: Vec<GltfModelPiece>,
@@ -122,10 +147,26 @@ impl Loader<'_> {
                 Some(material) => material.clone(),
                 None => self.fallback(),
             };
+            let lightmap = self.lightmapped
+                .then(|| unwrap(&data, UNWRAP_TEXELS_PER_METRE, UNWRAP_PADDING))
+                .and_then(|result| {
+                    result
+                        .inspect_err(|e| log::warn!("Cannot unwrap a mesh of `{}`: {e}", self.path.display()))
+                        .ok()
+                })
+                .map(|unwrapped| LightmapMesh {
+                    unwrapped: Arc::new(unwrapped),
+                    albedo:    primitive.material().index().and_then(|i| self.albedos.get(i)).copied().unwrap_or(FALLBACK_ALBEDO),
+                });
+            let mesh = match &lightmap {
+                Some(lightmap) => MeshHandle::upload(&lightmap.unwrapped.mesh, self.render_device, self.registry),
+                None => MeshHandle::upload(&data, self.render_device, self.registry),
+            };
             uploaded.push(GltfModelPiece {
-                mesh:      MeshHandle::upload(&data, self.render_device, self.registry),
+                mesh,
                 material,
                 transform: Transform::default(),
+                lightmap,
             });
         }
 
@@ -171,6 +212,26 @@ fn lit_material(
     };
     let params = LitParams::new(Vec4::from_array(pbr.base_color_factor()), pbr.roughness_factor());
     LitMaterial::new(params, albedo, render_device, registry)
+}
+
+fn material_albedo(material: &gltf::Material, images: &[gltf::image::Data]) -> Vec3 {
+    let pbr = material.pbr_metallic_roughness();
+    let factor = Vec4::from_array(pbr.base_color_factor()).truncate();
+    let texture = pbr
+        .base_color_texture()
+        .and_then(|info| images.get(info.texture().source().index()))
+        .and_then(rgba)
+        .map_or(Vec3::ONE, |image| average_linear(&image));
+    factor * texture
+}
+
+fn average_linear(image: &RgbaImage) -> Vec3 {
+    let decode = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let count = (image.width() * image.height()).max(1) as f32;
+    image.pixels().map(|pixel| Vec3::new(decode(pixel[0]), decode(pixel[1]), decode(pixel[2]))).sum::<Vec3>() / count
 }
 
 fn texture_descriptor() -> TextureDescriptor {
@@ -245,6 +306,7 @@ fn read_mesh(primitive: &gltf::Primitive, buffers: &[gltf::buffer::Data]) -> Opt
             position: *position,
             normal: normal.normalize_or(Vec3::Y),
             texcoord: texcoords.get(i).copied().unwrap_or(Vec2::ZERO),
+            lightmap: Vec2::ZERO,
         })
         .collect();
 

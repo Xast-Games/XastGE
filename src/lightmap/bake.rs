@@ -1,7 +1,10 @@
 use std::{
     f32::consts::TAU,
     ops::{Add, Div},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use glam::{IVec2, Mat4, UVec2, Vec2, Vec3};
@@ -15,17 +18,19 @@ use crate::{
     mesh::{CUBOID_FACES, Mesh, Vertex},
     render::lighting::{GpuLight, LightmapFace},
     task::TaskContext,
+    unwrap::Unwrapped,
 };
 
 use super::{
-    denoise::{Chart, denoise},
-    layout::{FaceRect, LightmapBox, LightmapLayout, LightmapSettings},
+    denoise::{Chart, ChartShape, Plane, Surfel, denoise},
+    layout::{FaceRect, LightmapBox, LightmapLayout, LightmapSettings, mesh_texels},
     sky::SkyCapture,
 };
 
 pub const SUN_DIFFUSE: f32 = 0.9;
 
 const RAY_OFFSET: f32 = 0.002;
+const COVER_EPSILON: f32 = 1e-3;
 const LAMP_RADIUS: f32 = 0.05;
 const REACH: f32 = 10_000.0;
 const INVALID_SHARE: f32 = 0.25;
@@ -90,10 +95,68 @@ impl Receiver {
         let [normal, _, _] = CUBOID_FACES[face];
         Chart {
             size,
-            corner,
-            u:      at(UVec2::X) - corner,
-            v:      at(UVec2::Y) - corner,
-            normal: self.matrix.inverse().transpose().transform_vector3(normal).normalize_or(normal),
+            shape: ChartShape::Plane(Plane {
+                corner,
+                u:      at(UVec2::X) - corner,
+                v:      at(UVec2::Y) - corner,
+                normal: self.matrix.inverse().transpose().transform_vector3(normal).normalize_or(normal),
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MeshReceiver {
+    pub key: String,
+    pub matrix: Mat4,
+    pub unwrapped: Arc<Unwrapped>,
+}
+
+impl MeshReceiver {
+    pub fn chart(&self, size: UVec2) -> Chart {
+        let mesh = &self.unwrapped.mesh;
+        let scale = size.as_vec2();
+        let normals = self.matrix.inverse().transpose();
+        let mut surfels = vec![None; size.element_product() as usize];
+
+        for corners in mesh.indices.chunks_exact(3) {
+            let [a, b, c] = [corners[0], corners[1], corners[2]].map(|i| mesh.vertices[i as usize]);
+            let [ta, tb, tc] = [a, b, c].map(|vertex| vertex.lightmap * scale);
+            let [pa, pb, pc] = [a, b, c].map(|vertex| self.matrix.transform_point3(vertex.position));
+            let area = (tb - ta).perp_dot(tc - ta);
+            let mut normal = (pb - pa).cross(pc - pa).normalize_or_zero();
+            if area.abs() < 1e-8 || normal == Vec3::ZERO {
+                continue;
+            }
+            if normal.dot(normals.transform_vector3(a.normal + b.normal + c.normal)) < 0.0 {
+                normal = -normal;
+            }
+
+            let low = ta.min(tb).min(tc).floor().max(Vec2::ZERO).as_uvec2();
+            let high = ta.max(tb).max(tc).ceil().min(scale).as_uvec2();
+            for y in low.y..high.y {
+                for x in low.x..high.x {
+                    let centre = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let wa = (tb - centre).perp_dot(tc - centre) / area;
+                    let wb = (tc - centre).perp_dot(ta - centre) / area;
+                    let wc = 1.0 - wa - wb;
+                    if wa.min(wb).min(wc) < -COVER_EPSILON {
+                        continue;
+                    }
+                    let slot = &mut surfels[(y * size.x + x) as usize];
+                    if slot.is_none() {
+                        *slot = Some(Surfel {
+                            point: pa * wa + pb * wb + pc * wc,
+                            normal,
+                        });
+                    }
+                }
+            }
+        }
+
+        Chart {
+            size,
+            shape: ChartShape::Mesh(surfels),
         }
     }
 }
@@ -108,6 +171,7 @@ pub struct Occluder {
 #[derive(Debug, Clone)]
 pub struct BakeScene {
     pub receivers: Vec<Receiver>,
+    pub meshes: Vec<MeshReceiver>,
     pub occluders: Vec<Occluder>,
     pub sun: SunLight,
     pub lamps: Vec<GpuLight>,
@@ -317,7 +381,11 @@ struct FaceJob {
 
 pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx: &TaskContext<'_>) -> Result<Baked, String> {
     let shapes: Vec<LightmapBox> = scene.receivers.iter().map(|receiver| receiver.shape).collect();
-    let layout = LightmapLayout::pack(&shapes, settings)
+    let meshes: Vec<UVec2> = scene.meshes
+        .iter()
+        .map(|mesh| mesh_texels(mesh.unwrapped.size, mesh.matrix, settings))
+        .collect();
+    let layout = LightmapLayout::pack(&shapes, &meshes, settings)
         .ok_or_else(|| format!("Lightmap does not fit into {0}x{0}", settings.max_size))?;
     let tracer = Tracer::new(&scene.occluders, sky, scene.sun, &scene.lamps);
 
@@ -335,7 +403,10 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
 
     let charts: Vec<Chart> = jobs
         .iter()
-        .map(|job| scene.receivers[job.owner].chart(job.face, job.rect.size))
+        .map(|job| match scene.receivers.get(job.owner) {
+            Some(receiver) => receiver.chart(job.face, job.rect.size),
+            None => scene.meshes[job.owner - scene.receivers.len()].chart(job.rect.size),
+        })
         .collect();
 
     let gathered: Option<Vec<Vec<Gathered>>> = jobs
@@ -351,7 +422,11 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
                 for x in 0..size.x {
                     let texel = UVec2::new(x, y);
                     let at = job.rect.origin + texel;
-                    texels.push(tracer.gather(chart.point(texel.as_ivec2()), chart.normal, settings, at.y * layout.size.x + at.x));
+                    let seed = at.y * layout.size.x + at.x;
+                    texels.push(
+                        chart.surfel(texel.as_ivec2())
+                            .and_then(|surfel| tracer.gather(surfel.point, surfel.normal, settings, seed)),
+                    );
                 }
             }
 
@@ -368,7 +443,8 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
     ctx.report(0.99);
 
     let mut atlas = vec![Vec3::ZERO; layout.size.element_product() as usize];
-    for (job, texels) in jobs.iter().zip(smooth) {
+    for ((job, chart), texels) in jobs.iter().zip(&charts).zip(smooth) {
+        let texels = regrow(chart, texels);
         let block = with_gutter(job.rect.size, &texels, settings.gutter);
         let padded = job.rect.size + UVec2::splat(2 * settings.gutter);
         let corner = job.rect.origin - UVec2::splat(settings.gutter);
@@ -382,10 +458,24 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
     Ok(Baked {
         size:        layout.size,
         texels:      atlas,
-        keys:        scene.receivers.iter().map(|receiver| receiver.key.clone()).collect(),
+        keys:        scene.receivers
+            .iter()
+            .map(|receiver| receiver.key.clone())
+            .chain(scene.meshes.iter().map(|mesh| mesh.key.clone()))
+            .collect(),
         faces:       layout.faces(&shapes),
         fingerprint: scene.fingerprint,
     })
+}
+
+fn regrow(chart: &Chart, texels: Vec<Vec3>) -> Vec<Vec3> {
+    match &chart.shape {
+        ChartShape::Plane(_) => texels,
+        ChartShape::Mesh(surfels) => fill_invalid(
+            chart.size,
+            texels.into_iter().zip(surfels).map(|(texel, surfel)| surfel.map(|_| texel)).collect(),
+        ),
+    }
 }
 
 pub fn with_gutter(size: UVec2, texels: &[Vec3], gutter: u32) -> Vec<Vec3> {

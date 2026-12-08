@@ -304,6 +304,21 @@ fn model_ref_paths_resolve_next_to_the_scene() {
     assert_eq!(model.path, PathBuf::from("test/props/barrel.glb"));
 }
 
+#[test]
+fn models_get_lightmaps_only_when_asked() {
+    let plain = json!({ "id": "model_ref", "params": { "path": "props/barrel.glb" } });
+    let baked = json!({ "id": "model_ref", "params": { "path": "halls/arch.glb", "lightmap": true } });
+    let scene = scene(json!([0, 1]), json!([node("plain", [0.0; 3], json!([plain])), node("baked", [0.0; 3], json!([baked]))]));
+    let world = world();
+    let report = spawn_scene(&world, &scene, Transform::default());
+
+    let lightmaps: Vec<bool> = report.entities
+        .iter()
+        .map(|&entity| world.entity_from_id(entity).cloned::<&ModelRef>().lightmap)
+        .collect();
+    assert_eq!(lightmaps, vec![false, true]);
+}
+
 fn anchors(world: &World) -> Vec<Anchor> {
     let mut out = Vec::new();
     world.query::<&TerrainAnchor>().build().each(|anchor| out.push(anchor.0.clone()));

@@ -14,6 +14,7 @@ pub struct Vertex {
     pub position: Vec3,
     pub normal: Vec3,
     pub texcoord: Vec2,
+    pub lightmap: Vec2,
 }
 
 #[repr(C)]
@@ -84,6 +85,7 @@ mod gpu {
             0 => Float32x3,
             1 => Float32x3,
             2 => Float32x2,
+            3 => Float32x2,
         ];
 
         pub fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -183,6 +185,7 @@ impl Mesh<Vertex> {
                     position: Vec3::new(x as f32 * step - half, 0.0, z as f32 * step - half),
                     normal: Vec3::Y,
                     texcoord: Vec2::new(x as f32 / cells as f32, z as f32 / cells as f32),
+                    lightmap: Vec2::ZERO,
                 });
             }
         }
@@ -218,6 +221,7 @@ impl Mesh<Vertex> {
                     position: (normal + u * a + v * b) * half,
                     normal,
                     texcoord: Vec2::new(s, t),
+                    lightmap: Vec2::ZERO,
                 });
             }
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -241,6 +245,7 @@ impl Mesh<Vertex> {
                 position: (normal + u * a) * half + Vec3::Y * y,
                 normal,
                 texcoord: Vec2::new(s, t),
+                lightmap: Vec2::ZERO,
             })
             .collect();
         Mesh::new(vertices, vec![0, 1, 2, 0, 2, 3])
@@ -262,6 +267,7 @@ impl Mesh<Vertex> {
                     position: unit * radii,
                     normal: (unit / radii).normalize_or(unit),
                     texcoord: Vec2::new(segment as f32 / segments as f32, ring as f32 / rings as f32),
+                    lightmap: Vec2::ZERO,
                 });
             }
         }
@@ -325,6 +331,7 @@ impl Mesh<Vertex> {
                 position,
                 normal,
                 texcoord,
+                lightmap: Vec2::ZERO,
             });
         }
 

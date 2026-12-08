@@ -20,18 +20,25 @@ use crate::{
         draw_context::DrawContext,
         lighting::{EnvironmentUniform, GpuLight, LIGHTMAP_FACES, Lighting, LightingModule, LightmapSlot, SKY_VIEW_SIZE, SunUniform},
         material::LitMaterial,
+        model::ModelPiece,
         readback::Readback,
         registry::RenderRegistry,
     },
     scene::kebab::{Greybox, GreyboxSpawned, KebabRenderModule, KebabSceneRoot, ModelRef, Room},
     task::Task,
+    unwrap::LightmapMesh,
 };
 
-pub use bake::{BakeScene, Baked, Gathered, Occluder, Receiver, SUN_DIFFUSE, SunLight, Tracer, bake, cosine_direction, fill_invalid, hammersley, with_gutter};
-pub use denoise::{Chart, denoise};
+pub use bake::{
+    BakeScene, Baked, Gathered, MeshReceiver, Occluder, Receiver, SUN_DIFFUSE, SunLight, Tracer, bake, cosine_direction, fill_invalid,
+    hammersley, with_gutter,
+};
+pub use denoise::{Chart, ChartShape, Plane, Surfel, denoise};
 pub use file::{LIGHTMAP_VERSION, LightmapFiles, fingerprint, load, save};
-pub use layout::{FaceRect, LightmapBox, LightmapLayout, LightmapSettings, face_record};
-pub use scene::{Albedo, GreyboxEntry, PendingOccluder, SceneSnapshot, average_albedo, axis_scale, node_key, scene_fingerprint};
+pub use layout::{FaceRect, LightmapBox, LightmapLayout, LightmapSettings, face_record, mesh_record, mesh_texels};
+pub use scene::{
+    Albedo, GreyboxEntry, ModelEntry, PendingOccluder, SceneSnapshot, average_albedo, axis_scale, model_key, node_key, scene_fingerprint,
+};
 pub use sky::{SkyCapture, encode_rgba16f, sky_uv};
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -222,6 +229,8 @@ impl Module for LightmapModule {
 
         world.component::<LightmapSlot>();
         world.component::<LightmapApplied>();
+        world.component::<ModelPiece>();
+        world.component::<LightmapMesh>();
         world.component::<Lightmapper>().add_trait::<flecs::Singleton>();
         world.set(Lightmapper::default());
 
@@ -267,6 +276,9 @@ impl Module for LightmapModule {
             .with(GreyboxSpawned::id())
             .without(ModelRef::id())
             .build();
+        let pieces = world.query::<(&ModelPiece, Option<&LightmapApplied>)>()
+            .with(LightmapMesh::id())
+            .build();
         let queries = SceneQueries::new(world);
 
         world.system_named::<(
@@ -299,6 +311,21 @@ impl Module for LightmapModule {
                     });
                     entity.set(LightmapApplied { generation });
                 });
+                pieces.each_entity(|entity, (piece, applied)| {
+                    if applied.is_some_and(|applied| applied.generation == generation) {
+                        return;
+                    }
+                    fresh = true;
+                    match slots.and_then(|slots| model_key(entity, piece).and_then(|key| slots.get(&key).copied())) {
+                        Some(base) => {
+                            entity.set(LightmapSlot { base });
+                        }
+                        None => {
+                            entity.remove(LightmapSlot::id());
+                        }
+                    }
+                    entity.set(LightmapApplied { generation });
+                });
 
                 if fresh && let Some(installed) = &lightmapper.installed {
                     let fingerprint = queries.snapshot(lighting).fingerprint;
@@ -310,6 +337,7 @@ impl Module for LightmapModule {
 
 struct SceneQueries {
     greyboxes: Query<(&'static Greybox, &'static GlobalTransform)>,
+    models: Query<(&'static ModelPiece, &'static LightmapMesh, &'static GlobalTransform)>,
     rooms: Query<(&'static Room, &'static GlobalTransform)>,
     lamps: Query<(&'static LightSource, &'static GlobalTransform)>,
 }
@@ -321,6 +349,7 @@ impl SceneQueries {
                 .with(GreyboxSpawned::id())
                 .without(ModelRef::id())
                 .build(),
+            models:    world.query::<(&ModelPiece, &LightmapMesh, &GlobalTransform)>().build(),
             rooms:     world.query::<(&Room, &GlobalTransform)>().build(),
             lamps:     world.query::<(&LightSource, &GlobalTransform)>().build(),
         }
@@ -329,6 +358,8 @@ impl SceneQueries {
     fn snapshot(&self, lighting: &Lighting) -> SceneSnapshot {
         let mut entries = Vec::new();
         self.greyboxes.each_entity(|entity, (greybox, placement)| entries.extend(GreyboxEntry::of(entity, greybox, placement)));
+        let mut models = Vec::new();
+        self.models.each_entity(|entity, (piece, lightmap, placement)| models.extend(ModelEntry::of(entity, piece, lightmap, placement)));
         let mut rooms = Vec::new();
         self.rooms.each(|(room, placement)| rooms.push((room.clone(), *placement)));
         let mut lamps = Vec::new();
@@ -337,6 +368,6 @@ impl SceneQueries {
                 lamps.push(GpuLight::new(lamp, placement));
             }
         });
-        SceneSnapshot::new(entries, &rooms, lighting.sun().sun.truncate(), lamps)
+        SceneSnapshot::new(entries, models, &rooms, lighting.sun().sun.truncate(), lamps)
     }
 }

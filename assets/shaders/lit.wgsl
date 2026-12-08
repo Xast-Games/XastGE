@@ -21,6 +21,7 @@ struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) texcoord: vec2<f32>,
+    @location(3) lightmap: vec2<f32>,
 }
 
 struct VertexOutput {
@@ -42,7 +43,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     out.world = world.xyz;
     out.normal = (transform * vec4<f32>(input.normal, 0.0)).xyz;
     out.texcoord = input.texcoord;
-    out.lightmap = lightmap_uv(input.position, input.normal);
+    out.lightmap = lightmap_uv(input.position, input.normal, input.lightmap);
 
     let local = abs(input.normal);
     let normal = normalize(out.normal);

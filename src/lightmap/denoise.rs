@@ -13,32 +13,58 @@ const EPSILON: f32 = 1e-6;
 const COPLANAR: f32 = 0.999;
 const PLANE_GAP: f32 = 0.01;
 const REACH: f32 = 0.75;
+const SMOOTH: f32 = 0.9;
+const STRETCH: f32 = 1.5;
+const BEND: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Chart {
-    pub size: UVec2,
+pub struct Surfel {
+    pub point: Vec3,
+    pub normal: Vec3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plane {
     pub corner: Vec3,
     pub u: Vec3,
     pub v: Vec3,
     pub normal: Vec3,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartShape {
+    Plane(Plane),
+    Mesh(Vec<Option<Surfel>>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chart {
+    pub size: UVec2,
+    pub shape: ChartShape,
+}
+
 impl Chart {
-    pub fn point(&self, texel: IVec2) -> Vec3 {
-        self.corner + self.u * texel.x as f32 + self.v * texel.y as f32
+    pub fn surfel(&self, texel: IVec2) -> Option<Surfel> {
+        match &self.shape {
+            ChartShape::Plane(plane) => Some(Surfel {
+                point:  plane.corner + plane.u * texel.x as f32 + plane.v * texel.y as f32,
+                normal: plane.normal,
+            }),
+            ChartShape::Mesh(surfels) => self.contains(texel).then(|| surfels[self.index(texel)]).flatten(),
+        }
     }
 
     pub fn area(&self) -> usize {
         self.size.element_product() as usize
     }
 
-    fn contains(&self, texel: IVec2) -> bool {
-        texel.cmpge(IVec2::ZERO).all() && texel.cmplt(self.size.as_ivec2()).all()
-    }
-
-    fn texel(&self, index: usize) -> IVec2 {
+    pub fn texel(&self, index: usize) -> IVec2 {
         let width = self.size.x as usize;
         IVec2::new((index % width) as i32, (index / width) as i32)
+    }
+
+    fn contains(&self, texel: IVec2) -> bool {
+        texel.cmpge(IVec2::ZERO).all() && texel.cmplt(self.size.as_ivec2()).all()
     }
 
     fn index(&self, texel: IVec2) -> usize {
@@ -55,7 +81,7 @@ struct TexelRef {
 #[derive(Debug, Clone, Copy)]
 struct Placed {
     at: TexelRef,
-    point: Vec3,
+    surfel: Surfel,
 }
 
 struct Surface<'a> {
@@ -70,26 +96,40 @@ impl<'a> Surface<'a> {
         for (chart, shape) in charts.iter().enumerate() {
             for index in 0..shape.area() {
                 let texel = shape.texel(index);
-                let point = shape.point(texel);
-                grid.entry(cell_of(point, cell))
+                let Some(surfel) = shape.surfel(texel) else {
+                    continue;
+                };
+                grid.entry(cell_of(surfel.point, cell))
                     .or_default()
-                    .push(Placed { at: TexelRef { chart, texel }, point });
+                    .push(Placed { at: TexelRef { chart, texel }, surfel });
             }
         }
         Surface { charts, cell, grid }
     }
 
-    fn point(&self, at: TexelRef) -> Vec3 {
-        self.charts[at.chart].point(at.texel)
-    }
-
-    fn neighbour(&self, chart: usize, texel: IVec2) -> Option<TexelRef> {
+    fn neighbour(&self, chart: usize, from: Surfel, centre: IVec2, texel: IVec2) -> Option<Placed> {
         let own = &self.charts[chart];
+        let at = TexelRef { chart, texel };
         if own.contains(texel) {
-            return Some(TexelRef { chart, texel });
+            let surfel = own.surfel(texel)?;
+            return match &own.shape {
+                ChartShape::Plane(_) => Some(Placed { at, surfel }),
+                ChartShape::Mesh(_) => {
+                    let reach = (texel - centre).as_vec2().length() * self.cell * STRETCH;
+                    let offset = surfel.point - from.point;
+                    let attached = texel == centre
+                        || (surfel.normal.dot(from.normal) >= SMOOTH
+                            && offset.length() <= reach
+                            && offset.dot(from.normal).abs() <= BEND * offset.length() + PLANE_GAP);
+                    attached.then_some(Placed { at, surfel })
+                }
+            };
         }
 
-        let point = own.point(texel);
+        let ChartShape::Plane(plane) = &own.shape else {
+            return None;
+        };
+        let point = own.surfel(texel)?.point;
         let home = cell_of(point, self.cell);
         let mut best = None;
         let mut nearest = (self.cell * REACH).powi(2);
@@ -100,17 +140,17 @@ impl<'a> Surface<'a> {
                         continue;
                     };
                     for placed in entries {
-                        let offset = placed.point - point;
+                        let offset = placed.surfel.point - point;
                         if placed.at.chart == chart
-                            || self.charts[placed.at.chart].normal.dot(own.normal) < COPLANAR
-                            || offset.dot(own.normal).abs() > PLANE_GAP
+                            || placed.surfel.normal.dot(plane.normal) < COPLANAR
+                            || offset.dot(plane.normal).abs() > PLANE_GAP
                         {
                             continue;
                         }
                         let distance = offset.length_squared();
                         if distance < nearest {
                             nearest = distance;
-                            best = Some(placed.at);
+                            best = Some(*placed);
                         }
                     }
                 }
@@ -121,36 +161,38 @@ impl<'a> Surface<'a> {
 
     fn filter(&self, texels: &[Vec<Gathered>], chart: usize, texel: IVec2, step: i32, tracer: &Tracer) -> Gathered {
         let value = |at: TexelRef| texels[at.chart][self.charts[at.chart].index(at.texel)];
-        let shape = &self.charts[chart];
-        let point = shape.point(texel);
+        let own = TexelRef { chart, texel };
+        let Some(centre) = self.charts[chart].surfel(texel) else {
+            return value(own);
+        };
 
         let mut spread = 0.0;
         let mut spread_weight = 0.0;
         for dy in -1..=1_i32 {
             for dx in -1..=1_i32 {
-                if let Some(at) = self.neighbour(chart, texel + IVec2::new(dx, dy)) {
+                if let Some(placed) = self.neighbour(chart, centre, texel, texel + IVec2::new(dx, dy)) {
                     let w = VARIANCE_KERNEL[dx.unsigned_abs() as usize] * VARIANCE_KERNEL[dy.unsigned_abs() as usize];
-                    spread += value(at).variance * w;
+                    spread += value(placed.at).variance * w;
                     spread_weight += w;
                 }
             }
         }
         let tolerance = SIGMA * (spread / spread_weight).sqrt() + EPSILON;
 
-        let level = value(TexelRef { chart, texel }).radiance.dot(LUMINANCE);
+        let level = value(own).radiance.dot(LUMINANCE);
         let mut radiance = Vec3::ZERO;
         let mut variance = 0.0;
         let mut weight = 0.0;
         for dy in -2..=2_i32 {
             for dx in -2..=2_i32 {
                 let offset = IVec2::new(dx, dy);
-                let Some(at) = self.neighbour(chart, texel + offset * step) else {
+                let Some(placed) = self.neighbour(chart, centre, texel, texel + offset * step) else {
                     continue;
                 };
-                if offset != IVec2::ZERO && !tracer.connects(point, self.point(at), shape.normal) {
+                if offset != IVec2::ZERO && !tracer.connects(centre.point, placed.surfel.point, centre.normal) {
                     continue;
                 }
-                let sample = value(at);
+                let sample = value(placed.at);
                 let edge = (-(sample.radiance.dot(LUMINANCE) - level).abs() / tolerance).exp();
                 let w = KERNEL[dx.unsigned_abs() as usize] * KERNEL[dy.unsigned_abs() as usize] * edge;
                 radiance += sample.radiance * w;

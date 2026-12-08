@@ -1,12 +1,15 @@
 use std::cmp::Reverse;
 
 use bytemuck::Zeroable;
-use glam::{UVec2, Vec2, Vec3};
+use glam::{Mat4, UVec2, Vec2, Vec3, Vec4};
 
 use crate::{
     mesh::CUBOID_FACES,
     render::lighting::{LIGHTMAP_FACES, LightmapFace},
+    unwrap::UNWRAP_TEXELS_PER_METRE,
 };
+
+use super::scene::axis_scale;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LightmapSettings {
@@ -80,18 +83,22 @@ struct PackItem {
 }
 
 impl LightmapLayout {
-    pub fn pack(boxes: &[LightmapBox], settings: &LightmapSettings) -> Option<LightmapLayout> {
+    pub fn pack(boxes: &[LightmapBox], meshes: &[UVec2], settings: &LightmapSettings) -> Option<LightmapLayout> {
         let mut items = Vec::new();
         for (owner, item) in boxes.iter().enumerate() {
             for face in (0..LIGHTMAP_FACES).filter(|face| item.faces[*face]) {
                 items.push(PackItem { owner, face, size: item.texels(face, settings) });
             }
         }
+        for (index, size) in meshes.iter().enumerate() {
+            items.push(PackItem { owner: boxes.len() + index, face: 0, size: *size });
+        }
+        let owners = boxes.len() + meshes.len();
         items.sort_by_key(|item| Reverse((item.size.y, item.size.x)));
 
         let mut width = 256.min(settings.max_size);
         loop {
-            if let Some(layout) = shelf_pack(&items, boxes.len(), width, settings.gutter)
+            if let Some(layout) = shelf_pack(&items, owners, width, settings.gutter)
                 && layout.size.y <= width
             {
                 return Some(layout);
@@ -105,13 +112,36 @@ impl LightmapLayout {
 
     pub fn faces(&self, boxes: &[LightmapBox]) -> Vec<LightmapFace> {
         let atlas = self.size.as_vec2();
-        let mut faces = Vec::with_capacity(boxes.len() * LIGHTMAP_FACES);
-        for (item, rects) in boxes.iter().zip(&self.rects) {
+        let mut faces = Vec::with_capacity(self.rects.len() * LIGHTMAP_FACES);
+        for (owner, rects) in self.rects.iter().enumerate() {
             for (face, rect) in rects.iter().enumerate() {
-                faces.push(rect.map_or(LightmapFace::zeroed(), |rect| face_record(item, face, rect, atlas)));
+                let record = match (boxes.get(owner), rect) {
+                    (_, None) => LightmapFace::zeroed(),
+                    (Some(item), Some(rect)) => face_record(item, face, *rect, atlas),
+                    (None, Some(rect)) => mesh_record(*rect, atlas),
+                };
+                faces.push(record);
             }
         }
         faces
+    }
+}
+
+pub fn mesh_texels(unwrapped: UVec2, matrix: Mat4, settings: &LightmapSettings) -> UVec2 {
+    let density = axis_scale(matrix).max_element() / (UNWRAP_TEXELS_PER_METRE * settings.texel);
+    (unwrapped.as_vec2() * density)
+        .ceil()
+        .as_uvec2()
+        .clamp(UVec2::ONE, UVec2::splat(settings.max_face_texels))
+}
+
+pub fn mesh_record(rect: FaceRect, atlas: Vec2) -> LightmapFace {
+    let size = rect.size.as_vec2() / atlas;
+    let origin = rect.origin.as_vec2() / atlas;
+    LightmapFace {
+        normal: Vec4::W,
+        u:      Vec4::new(size.x, size.y, origin.x, origin.y),
+        v:      Vec4::ZERO,
     }
 }
 

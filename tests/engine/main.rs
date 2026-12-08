@@ -7,6 +7,9 @@ mod world;
 mod lightmap;
 
 #[cfg(feature = "render")]
+mod unwrap;
+
+#[cfg(feature = "render")]
 mod render {
     mod atmosphere;
     mod camera;

@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bytemuck::Zeroable;
 use glam::{Mat4, UVec2, Vec2, Vec3, Vec4};
@@ -6,9 +9,10 @@ use xastge::{
     light::LightSource,
     lightmap::*,
     math::GlobalTransform,
-    mesh::{CUBOID_FACES, Mesh},
+    mesh::{CUBOID_FACES, Mesh, Vertex},
     render::lighting::{GpuLight, LIGHTMAP_FACES, LightmapFace},
     task::Task,
+    unwrap::Unwrapped,
 };
 
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -65,13 +69,42 @@ fn lit(level: f32, variance: f32) -> Gathered {
     }
 }
 
-fn floor_chart(size: UVec2, corner: Vec3) -> Chart {
+fn plane_chart(size: UVec2, corner: Vec3, u: Vec3, normal: Vec3) -> Chart {
     Chart {
         size,
-        corner,
-        u:      Vec3::new(0.1, 0.0, 0.0),
-        v:      Vec3::new(0.0, 0.0, 0.1),
-        normal: Vec3::Y,
+        shape: ChartShape::Plane(Plane {
+            corner,
+            u,
+            v: Vec3::new(0.0, 0.0, 0.1),
+            normal,
+        }),
+    }
+}
+
+fn floor_chart(size: UVec2, corner: Vec3) -> Chart {
+    plane_chart(size, corner, Vec3::new(0.1, 0.0, 0.0), Vec3::Y)
+}
+
+fn strip_chart(points: &[Vec3]) -> Chart {
+    Chart {
+        size:  UVec2::new(points.len() as u32, 1),
+        shape: ChartShape::Mesh(points.iter().map(|&point| Some(Surfel { point, normal: Vec3::Y })).collect()),
+    }
+}
+
+fn floor_quad(half: f32) -> Unwrapped {
+    let corner = |x: f32, z: f32| Vertex {
+        position: Vec3::new(x * half, 0.0, z * half),
+        normal:   Vec3::Y,
+        texcoord: Vec2::ZERO,
+        lightmap: Vec2::new(x * 0.5 + 0.5, z * 0.5 + 0.5),
+    };
+    Unwrapped {
+        mesh: Mesh {
+            vertices: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)],
+            indices:  vec![0, 2, 1, 0, 3, 2],
+        },
+        size: UVec2::splat(20),
     }
 }
 
@@ -126,7 +159,7 @@ fn packed_faces_stay_apart() {
             ..cube(Vec3::splat(0.3))
         },
     ];
-    let layout = LightmapLayout::pack(&boxes, &settings).expect("Two small boxes fit");
+    let layout = LightmapLayout::pack(&boxes, &[], &settings).expect("Two small boxes fit");
 
     assert_eq!(layout.rects.len(), 2);
     assert!(layout.rects[1][1].is_none());
@@ -156,12 +189,12 @@ fn scenes_too_large_for_the_atlas_do_not_pack() {
         ..Default::default()
     };
 
-    assert!(LightmapLayout::pack(&[cube(Vec3::splat(100.0))], &settings).is_none());
+    assert!(LightmapLayout::pack(&[cube(Vec3::splat(100.0))], &[], &settings).is_none());
 }
 
 #[test]
 fn empty_scenes_pack_into_one_texel() {
-    let layout = LightmapLayout::pack(&[], &LightmapSettings::default()).expect("Nothing always fits");
+    let layout = LightmapLayout::pack(&[], &[], &LightmapSettings::default()).expect("Nothing always fits");
 
     assert_eq!(layout.size.y, 1);
     assert!(layout.faces(&[]).is_empty());
@@ -170,7 +203,7 @@ fn empty_scenes_pack_into_one_texel() {
 #[test]
 fn face_records_hit_texel_centres() {
     let item = cube(Vec3::new(2.0, 0.5, 1.0));
-    let layout = LightmapLayout::pack(&[item], &LightmapSettings::default()).expect("One box fits");
+    let layout = LightmapLayout::pack(&[item], &[], &LightmapSettings::default()).expect("One box fits");
     let records = layout.faces(&[item]);
     assert_eq!(records.len(), LIGHTMAP_FACES);
 
@@ -195,7 +228,7 @@ fn hidden_faces_have_empty_records() {
         faces: [false, false, true, false, false, false],
         ..cube(Vec3::ONE)
     };
-    let layout = LightmapLayout::pack(&[item], &LightmapSettings::default()).expect("One face fits");
+    let layout = LightmapLayout::pack(&[item], &[], &LightmapSettings::default()).expect("One face fits");
     let records = layout.faces(&[item]);
 
     assert_eq!(records[0], LightmapFace::zeroed());
@@ -325,9 +358,10 @@ fn charts_walk_the_face_texels() {
 
     for texel in [UVec2::ZERO, UVec2::new(3, 5), size - 1] {
         let expected = receiver.matrix.transform_point3(receiver.shape.texel_point(2, rect, texel));
-        assert!((chart.point(texel.as_ivec2()) - expected).length() < 1e-5);
+        let surfel = chart.surfel(texel.as_ivec2()).expect("Box faces cover every texel");
+        assert!((surfel.point - expected).length() < 1e-5);
+        assert!((surfel.normal - Vec3::Y).length() < 1e-5);
     }
-    assert!((chart.normal - Vec3::Y).length() < 1e-5);
 }
 
 #[test]
@@ -361,14 +395,10 @@ fn neighbouring_boxes_blend_across_the_seam() {
     let texels = || vec![vec![lit(1.0, 0.01); 64], vec![lit(1.1, 0.01); 64]];
     let seam = |smooth: &[Vec<Vec3>]| smooth[1][4 * 8].x - smooth[0][4 * 8 + 7].x;
 
-    let joined = denoise(&[left, right], texels(), 0.1, &open());
+    let joined = denoise(&[left.clone(), right], texels(), 0.1, &open());
     assert!(seam(&joined) < 0.05, "{}", seam(&joined));
 
-    let wall = Chart {
-        u:      Vec3::new(0.0, 0.1, 0.0),
-        normal: Vec3::X,
-        ..right
-    };
+    let wall = plane_chart(size, Vec3::new(0.85, 0.0, 0.05), Vec3::new(0.0, 0.1, 0.0), Vec3::X);
     let apart = denoise(&[left, wall], texels(), 0.1, &open());
     assert!((seam(&apart) - 0.1).abs() < 1e-4, "{}", seam(&apart));
 }
@@ -408,6 +438,7 @@ fn baking_fills_the_atlas() {
     };
     let scene = BakeScene {
         receivers:   vec![floor],
+        meshes:      Vec::new(),
         occluders:   vec![block(size, Vec3::ZERO, Vec3::splat(0.5))],
         sun:         SunLight::none(),
         lamps:       Vec::new(),
@@ -439,14 +470,157 @@ fn fingerprints_follow_the_geometry() {
         shape:  cube(Vec3::ONE),
     };
 
-    let here = scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::Y, &[]);
-    assert_eq!(here, scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::Y, &[]));
-    assert_ne!(here, scene_fingerprint(&[receiver(Vec3::X)], Vec3::Y, &[]));
-    assert_ne!(here, scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::X, &[]));
+    let here = scene_fingerprint(&[receiver(Vec3::ZERO)], &[], Vec3::Y, &[]);
+    assert_eq!(here, scene_fingerprint(&[receiver(Vec3::ZERO)], &[], Vec3::Y, &[]));
+    assert_ne!(here, scene_fingerprint(&[receiver(Vec3::X)], &[], Vec3::Y, &[]));
+    assert_ne!(here, scene_fingerprint(&[receiver(Vec3::ZERO)], &[], Vec3::X, &[]));
     assert_ne!(
-        scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::Y, &[lamp(Vec3::Y)]),
-        scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::Y, &[lamp(Vec3::X)]),
+        scene_fingerprint(&[receiver(Vec3::ZERO)], &[], Vec3::Y, &[lamp(Vec3::Y)]),
+        scene_fingerprint(&[receiver(Vec3::ZERO)], &[], Vec3::Y, &[lamp(Vec3::X)]),
     );
+}
+
+#[test]
+fn fingerprints_follow_the_unwrap() {
+    let mesh = |unwrapped: Unwrapped| MeshReceiver {
+        key:       "scene.gltf/arch#0".to_owned(),
+        matrix:    Mat4::IDENTITY,
+        unwrapped: Arc::new(unwrapped),
+    };
+    let mut shifted = floor_quad(1.0);
+    shifted.mesh.vertices[0].lightmap += Vec2::splat(0.01);
+
+    let here = scene_fingerprint(&[], &[mesh(floor_quad(1.0))], Vec3::Y, &[]);
+    assert_eq!(here, scene_fingerprint(&[], &[mesh(floor_quad(1.0))], Vec3::Y, &[]));
+    assert_ne!(here, scene_fingerprint(&[], &[mesh(shifted)], Vec3::Y, &[]));
+    assert_ne!(here, scene_fingerprint(&[], &[], Vec3::Y, &[]));
+}
+
+#[test]
+fn model_rects_follow_their_world_size() {
+    let settings = LightmapSettings::default();
+    let unwrapped = UVec2::new(40, 20);
+
+    assert_eq!(mesh_texels(unwrapped, Mat4::IDENTITY, &settings), unwrapped);
+    assert_eq!(mesh_texels(unwrapped, Mat4::from_scale(Vec3::splat(2.0)), &settings), UVec2::new(80, 40));
+    assert_eq!(
+        mesh_texels(unwrapped, Mat4::IDENTITY, &LightmapSettings { texel: 0.2, ..settings }),
+        UVec2::new(20, 10),
+    );
+}
+
+#[test]
+fn models_pack_after_boxes() {
+    let item = cube(Vec3::ONE);
+    let layout = LightmapLayout::pack(&[item], &[UVec2::new(12, 7)], &LightmapSettings::default()).expect("A box and a model fit");
+    let records = layout.faces(&[item]);
+
+    assert_eq!(layout.rects.len(), 2);
+    let rect = layout.rects[1][0].expect("The model gets one rect");
+    assert_eq!(rect.size, UVec2::new(12, 7));
+    assert!(layout.rects[1][1..].iter().all(Option::is_none));
+    assert_eq!(records.len(), 2 * LIGHTMAP_FACES);
+    assert_eq!(records[LIGHTMAP_FACES], mesh_record(rect, layout.size.as_vec2()));
+    assert_eq!(records[LIGHTMAP_FACES + 1], LightmapFace::zeroed());
+}
+
+#[test]
+fn model_records_map_unwrapped_uvs_into_their_rect() {
+    let rect = FaceRect { origin: UVec2::new(10, 20), size: UVec2::new(8, 4) };
+    let atlas = Vec2::new(64.0, 32.0);
+    let record = mesh_record(rect, atlas);
+    let lookup = |uv: Vec2| (uv * record.u.truncate().truncate() + Vec2::new(record.u.z, record.u.w)) * atlas;
+
+    assert_eq!(record.normal.w, 1.0);
+    assert!((lookup(Vec2::ZERO) - Vec2::new(10.0, 20.0)).abs().max_element() < 1e-4);
+    assert!((lookup(Vec2::ONE) - Vec2::new(18.0, 24.0)).abs().max_element() < 1e-4);
+    assert!((lookup(Vec2::new(0.5 / 8.0, 0.5 / 4.0)) - Vec2::new(10.5, 20.5)).abs().max_element() < 1e-4);
+}
+
+#[test]
+fn model_triangles_cover_their_texels() {
+    let receiver = MeshReceiver {
+        key:       "scene.gltf/floor#0".to_owned(),
+        matrix:    Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+        unwrapped: Arc::new(floor_quad(1.0)),
+    };
+    let chart = receiver.chart(UVec2::splat(10));
+    let ChartShape::Mesh(surfels) = &chart.shape else {
+        panic!("Models make mesh charts");
+    };
+
+    assert!(surfels.iter().all(Option::is_some));
+    for surfel in surfels.iter().flatten() {
+        assert!((surfel.normal - Vec3::Y).length() < 1e-5);
+        assert!((surfel.point.y - 1.0).abs() < 1e-5);
+        assert!(surfel.point.x.abs() < 1.0 && surfel.point.z.abs() < 1.0);
+    }
+    let corner = chart.surfel(glam::IVec2::ZERO).expect("The corner texel is covered").point;
+    assert!((corner - Vec3::new(-0.9, 1.0, -0.9)).length() < 1e-4, "{corner}");
+}
+
+#[test]
+fn uncovered_texels_stay_empty() {
+    let mut quad = floor_quad(1.0);
+    for vertex in &mut quad.mesh.vertices {
+        vertex.lightmap *= 0.5;
+    }
+    let receiver = MeshReceiver {
+        key:       "scene.gltf/floor#0".to_owned(),
+        matrix:    Mat4::IDENTITY,
+        unwrapped: Arc::new(quad),
+    };
+    let chart = receiver.chart(UVec2::splat(8));
+
+    assert!(chart.surfel(glam::IVec2::new(1, 1)).is_some());
+    assert!(chart.surfel(glam::IVec2::new(6, 6)).is_none());
+}
+
+#[test]
+fn model_charts_blend_only_what_touches() {
+    let near: Vec<Vec3> = (0..8).map(|i| Vec3::new(i as f32 * 0.1, 0.0, 0.0)).collect();
+    let split: Vec<Vec3> = (0..8).map(|i| Vec3::new(i as f32 * 0.1 + if i < 4 { 0.0 } else { 10.0 }, 0.0, 0.0)).collect();
+    let halves = || vec![(0..8).map(|i| lit(if i < 4 { 0.0 } else { 1.0 }, 1.0)).collect()];
+
+    let joined = denoise(&[strip_chart(&near)], halves(), 0.1, &open());
+    assert!(joined[0][3].x > 0.1, "{}", joined[0][3]);
+
+    let apart = denoise(&[strip_chart(&split)], halves(), 0.1, &open());
+    assert!(apart[0][3].x < 1e-5, "{}", apart[0][3]);
+    assert!(apart[0][4].x > 0.9999, "{}", apart[0][4]);
+}
+
+#[test]
+fn baking_lights_models() {
+    let receiver = MeshReceiver {
+        key:       "scene.gltf/floor#0".to_owned(),
+        matrix:    Mat4::IDENTITY,
+        unwrapped: Arc::new(floor_quad(1.0)),
+    };
+    let scene = BakeScene {
+        receivers:   Vec::new(),
+        meshes:      vec![receiver],
+        occluders:   Vec::new(),
+        sun:         SunLight::none(),
+        lamps:       Vec::new(),
+        fingerprint: 7,
+    };
+    let settings = LightmapSettings {
+        samples: 16,
+        ..Default::default()
+    };
+
+    let task = Task::spawn(move |ctx| Some(bake(&scene, SkyCapture::uniform(Vec3::ONE), &settings, ctx)));
+    let baked = wait(&task).expect("Bake finishes").expect("Bake succeeds");
+
+    assert_eq!(baked.keys, vec!["scene.gltf/floor#0".to_owned()]);
+    assert_eq!(baked.faces.len(), LIGHTMAP_FACES);
+    assert_eq!(baked.faces[0].normal.w, 1.0);
+
+    let record = baked.faces[0];
+    let at = ((Vec2::splat(0.5) * record.u.truncate().truncate() + Vec2::new(record.u.z, record.u.w)) * baked.size.as_vec2()).as_uvec2();
+    let middle = baked.texels[(at.y * baked.size.x + at.x) as usize];
+    assert!((middle - Vec3::ONE).abs().max_element() < 1e-3, "{middle}");
 }
 
 #[test]

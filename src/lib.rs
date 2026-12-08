@@ -23,6 +23,8 @@ pub mod scene;
 pub mod lightmap;
 pub mod task;
 pub mod terrain;
+#[cfg(feature = "render")]
+pub mod unwrap;
 pub mod world;
 
 use flecs_ecs::macros::Component;
