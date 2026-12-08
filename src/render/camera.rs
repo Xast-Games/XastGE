@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use flecs_ecs::macros::Component;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, UVec2, Vec2, Vec3};
 use crate::{
     render::{
         RenderDevice, 
@@ -230,31 +230,84 @@ pub fn build_orthographic_uniform(
     }
 }
 
+pub const JITTER_FRAMES: u32 = 8;
+pub const GOLDEN_ANGLE: f32 = 2.399_963;
+
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct MainView {
     pub position: Vec3,
     pub view_proj: Mat4,
     pub exposure: f32,
+    pub previous_view_proj: Mat4,
+    pub jitter: Vec2,
+    pub frame: u32,
 }
 
 impl MainView {
     pub fn new(camera: &Camera, projection: &PerspectiveCamera, transform: &GlobalTransform) -> MainView {
+        let view_proj = build_perspective_uniform(camera, projection, transform).view_proj;
         MainView {
-            position:  transform.translation(),
-            view_proj: build_perspective_uniform(camera, projection, transform).view_proj,
-            exposure:  projection.exposure,
+            position:           transform.translation(),
+            view_proj,
+            exposure:           projection.exposure,
+            previous_view_proj: view_proj,
+            jitter:             Vec2::ZERO,
+            frame:              0,
         }
+    }
+
+    pub fn after(self, previous: &MainView, size: UVec2) -> MainView {
+        let frame = previous.frame.wrapping_add(1);
+        MainView {
+            previous_view_proj: previous.view_proj,
+            jitter:             jitter(frame, size),
+            frame,
+            ..self
+        }
+    }
+
+    pub fn jittered(&self) -> Mat4 {
+        jitter_matrix(self.jitter) * self.view_proj
+    }
+
+    pub fn noise_rotation(&self) -> f32 {
+        (self.frame % JITTER_FRAMES) as f32 * GOLDEN_ANGLE
     }
 }
 
 impl Default for MainView {
     fn default() -> Self {
         MainView {
-            position:  Vec3::ZERO,
-            view_proj: Mat4::IDENTITY,
-            exposure:  1.0,
+            position:           Vec3::ZERO,
+            view_proj:          Mat4::IDENTITY,
+            exposure:           1.0,
+            previous_view_proj: Mat4::IDENTITY,
+            jitter:             Vec2::ZERO,
+            frame:              0,
         }
     }
+}
+
+pub fn jitter(frame: u32, size: UVec2) -> Vec2 {
+    let index = frame % JITTER_FRAMES + 1;
+    let offset = Vec2::new(halton(index, 2), halton(index, 3)) - 0.5;
+    offset * 2.0 / size.max(UVec2::ONE).as_vec2()
+}
+
+pub fn jitter_matrix(jitter: Vec2) -> Mat4 {
+    Mat4::from_translation(jitter.extend(0.0))
+}
+
+fn halton(index: u32, base: u32) -> f32 {
+    let mut index = index;
+    let mut fraction = 1.0;
+    let mut result = 0.0;
+    while index > 0 {
+        fraction /= base as f32;
+        result += fraction * (index % base) as f32;
+        index /= base;
+    }
+    result
 }
 
 #[repr(C)]
@@ -300,14 +353,14 @@ mod module {
             world.set(MainView::default());
 
             let views = world.query::<(&Camera, &PerspectiveCamera, &GlobalTransform)>().build();
-            world.system_named::<&mut MainView>("Pick main view")
+            world.system_named::<(&RenderSlot, &mut MainView)>("Pick main view")
                 .kind(RenderShadows)
-                .each(move |main| {
+                .each(move |(slot, main)| {
                     let mut first = None;
                     views.each(|(camera, projection, transform)| {
                         first.get_or_insert_with(|| MainView::new(camera, projection, transform));
                     });
-                    *main = first.unwrap_or_default();
+                    *main = first.unwrap_or_default().after(main, slot.device().size());
                 });
 
             let orthographic = world.query::<&mut OrthographicCamera>()
@@ -333,15 +386,18 @@ mod module {
             world.system_named::<(
                 &RenderSlot,
                 &RenderRegistry,
+                &MainView,
             )>("Upload camera buffers")
                 .kind(Render)
-                .each(move |(slot, registry)| {
+                .each(move |(slot, registry, view)| {
                     let device = slot.device();
                     orthographic.each(|(camera, projection, transform, buffer)| {
                         write(device, registry, buffer, &build_orthographic_uniform(camera, projection, transform));
                     });
                     perspective.each(|(camera, projection, transform, buffer)| {
-                        write(device, registry, buffer, &build_perspective_uniform(camera, projection, transform));
+                        let mut uniform = build_perspective_uniform(camera, projection, transform);
+                        uniform.view_proj = jitter_matrix(view.jitter) * uniform.view_proj;
+                        write(device, registry, buffer, &uniform);
                     });
                 });
         }

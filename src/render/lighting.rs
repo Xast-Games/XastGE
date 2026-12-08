@@ -581,7 +581,8 @@ mod module {
                     suns.each(|(light, transform)| {
                         sun.get_or_insert_with(|| SunUniform::new(light, transform, shadows, view.position));
                     });
-                    let sun = sun.unwrap_or_else(SunUniform::none);
+                    let mut sun = sun.unwrap_or_else(SunUniform::none);
+                    sun.shadows.w = view.noise_rotation();
 
                     let mut lights = Vec::new();
                     sources.each(|(light, transform)| lights.push((*light, *transform)));

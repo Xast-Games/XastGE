@@ -21,6 +21,7 @@ pub mod atmosphere;
 pub mod camera;
 pub mod lighting;
 pub mod model;
+pub mod temporal;
 pub mod tonemap;
 
 pub mod types {
@@ -69,11 +70,13 @@ impl flecs_ecs::addons::Module for RenderModule {
         world.import::<camera::CameraModule>();
         world.import::<lighting::LightingModule>();
         world.import::<atmosphere::AtmosphereModule>();
+        world.import::<temporal::TemporalModule>();
         world.import::<tonemap::TonemapModule>();
     }
 }
 
 pub const SCENE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+pub const VELOCITY_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 pub struct RenderDevice {
     surface: wgpu::Surface<'static>,
@@ -83,6 +86,7 @@ pub struct RenderDevice {
     size: UVec2,
     depth_texture: Option<Texture>,
     scene_texture: Option<Texture>,
+    velocity_texture: Option<Texture>,
 }
 
 impl RenderDevice {
@@ -151,6 +155,7 @@ impl RenderDevice {
             size,
             depth_texture: None,
             scene_texture: None,
+            velocity_texture: None,
         };
 
         render_device.depth_texture = Some(Texture::new(
@@ -170,6 +175,7 @@ impl RenderDevice {
             },
         ));
         render_device.scene_texture = Some(Texture::new(&render_device, scene_descriptor(render_device.size)));
+        render_device.velocity_texture = Some(Texture::new(&render_device, velocity_descriptor(render_device.size)));
 
         Ok(render_device)
     }
@@ -210,6 +216,7 @@ impl RenderDevice {
             self.depth_texture = Some(Texture::new(self, depth_descr));
         }
         self.scene_texture = Some(Texture::new(self, scene_descriptor(new_size)));
+        self.velocity_texture = Some(Texture::new(self, velocity_descriptor(new_size)));
     }
 
     /// Retrieves the current size of the render_device.
@@ -226,6 +233,10 @@ impl RenderDevice {
         self.scene_texture.as_ref().unwrap()
     }
 
+    pub fn velocity_texture(&self) -> &Texture {
+        self.velocity_texture.as_ref().unwrap()
+    }
+
     /// Retrieve current surface format
     pub fn surface_format(&self) -> TextureFormat {
         self.config.format
@@ -237,8 +248,20 @@ fn scene_descriptor(size: UVec2) -> TextureDescriptor {
         width:  size.x,
         height: size.y,
         format: SCENE_FORMAT,
-        usage:  TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        usage:  TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         label:  "Scene".to_owned(),
+        ..Default::default()
+    }
+}
+
+fn velocity_descriptor(size: UVec2) -> TextureDescriptor {
+    TextureDescriptor {
+        width:  size.x,
+        height: size.y,
+        format: VELOCITY_FORMAT,
+        filter: FilterMode::Nearest,
+        usage:  TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        label:  "Velocity".to_owned(),
         ..Default::default()
     }
 }

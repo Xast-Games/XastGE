@@ -6,6 +6,7 @@ use xastge::render::{
     atmosphere::Sky,
     lighting::shadow_shader,
     material::{LitMaterial, Material, TerrainMaterial},
+    temporal::Temporal,
     tonemap::Tonemap,
     types::{ShaderModuleDescriptor, ShaderSource},
 };
@@ -46,4 +47,10 @@ fn sky_shaders_are_valid() {
 #[test]
 fn tonemap_shader_is_valid() {
     validate(Tonemap::shader());
+}
+
+#[test]
+fn temporal_shaders_are_valid() {
+    validate(Temporal::motion_shader());
+    validate(Temporal::resolve_shader());
 }

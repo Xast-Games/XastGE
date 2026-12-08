@@ -317,6 +317,7 @@ impl XastGE {
                     if canvas.is_some() {
                         let clear = g.game.world.get::<&ClearColor>(|c| c.0);
                         draw_ctx.clear(device.scene_texture(), device.depth_texture(), clear);
+                        draw_ctx.clear(device.velocity_texture(), device.depth_texture(), GpuColor::TRANSPARENT);
                     }
 
                     g.game.world.set(RenderSlot {

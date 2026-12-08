@@ -83,7 +83,7 @@ fn receiver_gradient(c: Cascade, n: vec3<f32>) -> vec2<f32> {
 
 fn cascade_shadow(cascade: u32, position: vec4<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
     let c = light.cascades[cascade];
-    let rotation = shadow_rotation(world, c.offsets.z);
+    let rotation = shadow_rotation(world, c.offsets.z) + light.shadows.w;
     let size = vec2<f32>(textureDimensions(shadow_maps));
     let uv_per_metre = 0.5 / c.offsets.w;
     let metres_per_depth = 2.0 * (c.offsets.w + SHADOW_REACH);

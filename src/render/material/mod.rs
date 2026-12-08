@@ -110,6 +110,7 @@ mod draw {
             lighting::{InstanceUniform, Lighting, LightmapSlot, cast_shadows},
             pass::DrawDescriptor,
             registry::RenderRegistry,
+            temporal::write_motion,
             types::*,
         },
     };
@@ -178,5 +179,9 @@ mod draw {
                     });
                 });
             });
+
+        if M::depth_write_enabled() {
+            write_motion::<M, V>(world);
+        }
     }
 }

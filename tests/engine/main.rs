@@ -12,6 +12,7 @@ mod render {
     mod camera;
     mod lighting;
     mod shaders;
+    mod temporal;
     mod texture;
     mod tonemap;
 }

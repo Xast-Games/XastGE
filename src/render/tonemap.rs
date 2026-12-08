@@ -95,6 +95,7 @@ mod module {
         render::{
             RenderSurface,
             camera::{CameraModule, MainView},
+            temporal::TemporalModule,
         },
     };
 
@@ -106,6 +107,7 @@ mod module {
     impl Module for TonemapModule {
         fn module(world: &World) {
             world.import::<CameraModule>();
+            world.import::<TemporalModule>();
             world.component::<Tonemap>().add_trait::<flecs::Singleton>();
 
             let w = world.clone();
