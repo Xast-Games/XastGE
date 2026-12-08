@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use xastge::physics::components::{ColliderDescriptor, ColliderKind, RigidBodyDescriptor, RigidBodyKind};
 use xastge::{
     Update,
-    light::{Cone, LightSource, Sunlight},
+    light::{Cone, LightSource, SUN_RADIUS_DEGREES, Sunlight},
     math::{GlobalTransform, Transform},
     scene::kebab::*,
     terrain::{Anchor, Footprint, TerrainAnchor},
@@ -577,7 +577,7 @@ fn editor_lights_become_engine_lights() {
     assert_eq!(lamp.cone, Some(Cone { inner_degrees: 25.0, outer_degrees: 35.0 }));
     assert_eq!(
         world.entity_from_id(report.entities[1]).try_cloned::<&Sunlight>(),
-        Some(Sunlight { color: Vec3::new(1.0, 0.9, 0.8), strength: 1.5, shadows: true })
+        Some(Sunlight { color: Vec3::new(1.0, 0.9, 0.8), strength: 1.5, shadows: true, radius_degrees: SUN_RADIUS_DEGREES })
     );
 }
 

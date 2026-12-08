@@ -268,6 +268,20 @@ impl Texture {
         );
     }
 
+    pub fn with_comparison(mut self, render_device: &RenderDevice, compare: wgpu::CompareFunction) -> Texture {
+        self.sampler = render_device.device.create_sampler(&wgpu::SamplerDescriptor {
+            label:          Some(format!("{} Comparison Sampler", self.descriptor.label).as_str()),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter:     wgpu::FilterMode::Linear,
+            min_filter:     wgpu::FilterMode::Linear,
+            compare:        Some(compare),
+            ..Default::default()
+        });
+        self
+    }
+
     pub fn write_bytes(&self, render_device: &RenderDevice, data: &[u8], bytes_per_texel: u32) {
         render_device.queue.write_texture(
             wgpu::TexelCopyTextureInfo {

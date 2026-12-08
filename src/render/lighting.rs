@@ -3,7 +3,7 @@ use flecs_ecs::macros::Component;
 use glam::{Mat4, UVec2, UVec4, Vec3, Vec4};
 
 use crate::{
-    light::{LightSource, Sunlight},
+    light::{LightSource, SUN_RADIUS_DEGREES, Sunlight},
     math::GlobalTransform,
 };
 
@@ -37,7 +37,8 @@ pub fn lights_wgsl() -> String {
     [
         &format!(
             "const CASCADES: u32 = {SHADOW_CASCADES}u;\nconst MAX_LIGHTS: u32 = {MAX_LIGHTS}u;\n\
-             const LIGHTMAP_FACES: u32 = {LIGHTMAP_FACES}u;\nconst NO_LIGHTMAP: u32 = {NO_LIGHTMAP}u;"
+             const LIGHTMAP_FACES: u32 = {LIGHTMAP_FACES}u;\nconst NO_LIGHTMAP: u32 = {NO_LIGHTMAP}u;\n\
+             const SHADOW_REACH: f32 = {SHADOW_REACH:?};"
         )
         .as_str(),
         ENVIRONMENT_WGSL,
@@ -150,7 +151,7 @@ impl SunUniform {
             shadows:  Vec4::new(
                 if sun.shadows { 1.0 } else { 0.0 },
                 1.0 / SHADOW_RESOLUTION as f32,
-                0.0,
+                sun.radius_degrees.max(0.0).to_radians(),
                 0.0,
             ),
         }
@@ -161,7 +162,7 @@ impl SunUniform {
             cascades: [ShadowCascade::none(); SHADOW_CASCADES],
             sun:      Vec4::new(0.0, 1.0, 0.0, 0.0),
             color:    Vec4::ZERO,
-            shadows:  Vec4::ZERO,
+            shadows:  Vec4::new(0.0, 0.0, SUN_RADIUS_DEGREES.to_radians(), 0.0),
         }
     }
 }
@@ -321,7 +322,8 @@ impl Lighting {
             view_dimension: TextureViewDimension::D2Array,
             label:          "Shadow cascades".to_owned(),
             ..Default::default()
-        });
+        })
+        .with_comparison(render_device, CompareFunction::LessEqual);
         let shadow_layers = std::array::from_fn(|cascade| shadow_map.layer(cascade as u32));
         let sky_view = Texture::new(render_device, TextureDescriptor {
             width:          SKY_VIEW_SIZE.x,
@@ -345,7 +347,7 @@ impl Lighting {
 
         let resource = Lighting::resource_of(render_device, registry, [sun, lights, environment, lightmap_faces], &sky_view, &lightmap);
         let shadow_resource = ShaderResource::builder()
-            .with_texture(&shadow_map, TextureResourceUsage::TEXTURE)
+            .with_texture(&shadow_map, TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER)
             .build(render_device, &Lighting::shadow_layout(render_device));
 
         Lighting {
@@ -447,9 +449,9 @@ impl Lighting {
         ShaderResourceLayout::builder()
             .with_label("Shadow cascades")
             .with_texture(&TextureResourceDescriptor {
-                usage:                TextureResourceUsage::TEXTURE,
+                usage:                TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
                 sample_type:          Some(TextureSampleType::Depth),
-                sampler_binding_type: None,
+                sampler_binding_type: Some(SamplerBindingType::Comparison),
                 dimension:            TextureDimension::D2,
                 view_dimension:       TextureViewDimension::D2Array,
                 format:               TextureFormat::Depth32Float,

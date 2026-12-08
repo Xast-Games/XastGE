@@ -15,6 +15,13 @@ struct LightmapFace {
 }
 
 const CASCADE_BLEND: f32 = 0.85;
+const SHADOW_TAPS: u32 = 16u;
+const BLOCKER_TAPS: u32 = 12u;
+const GOLDEN_ANGLE: f32 = 2.39996323;
+const MIN_FILTER_TEXELS: f32 = 1.5;
+const MAX_BLOCKER_DISTANCE: f32 = 30.0;
+const MAX_FILTER: f32 = 0.5;
+const MAX_SLOPE: f32 = 4.0;
 
 @group(1) @binding(0) var<uniform> cam_uniform: CameraUniform;
 @group(2) @binding(0) var<uniform> light: Light;
@@ -26,6 +33,7 @@ const CASCADE_BLEND: f32 = 0.85;
 @group(2) @binding(6) var lightmap_sampler: sampler;
 @group(2) @binding(7) var<storage, read> lightmap_faces: array<LightmapFace>;
 @group(3) @binding(0) var shadow_maps: texture_depth_2d_array;
+@group(3) @binding(1) var shadow_sampler: sampler_comparison;
 
 var<push_constant> instance: Instance;
 
@@ -36,19 +44,83 @@ fn cascade_position(cascade: u32, world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z, max(abs(ndc.x), abs(ndc.y)));
 }
 
-fn cascade_shadow(cascade: u32, position: vec4<f32>) -> f32 {
-    let size = vec2<i32>(textureDimensions(shadow_maps));
-    let center = vec2<i32>(position.xy * vec2<f32>(size));
-    let depth = position.z - light.cascades[cascade].offsets.x;
+fn vogel(index: u32, count: u32, rotation: f32) -> vec2<f32> {
+    let radius = sqrt((f32(index) + 0.5) / f32(count));
+    let angle = f32(index) * GOLDEN_ANGLE + rotation;
+    return vec2<f32>(cos(angle), sin(angle)) * radius;
+}
 
-    var lit = 0.0;
-    for (var y = -1; y <= 1; y = y + 1) {
-        for (var x = -1; x <= 1; x = x + 1) {
-            let texel = clamp(center + vec2<i32>(x, y), vec2<i32>(0), size - vec2<i32>(1));
-            lit = lit + select(0.0, 1.0, depth <= textureLoad(shadow_maps, texel, cascade, 0));
+fn shadow_rotation(world: vec3<f32>, cell: f32) -> f32 {
+    let index = bitcast<vec3<u32>>(vec3<i32>(floor(world / cell)));
+    var h = (index.x * 1664525u) ^ (index.y * 1013904223u) ^ (index.z * 747796405u);
+    h = (h ^ (h >> 16u)) * 2246822519u;
+    h = (h ^ (h >> 13u)) * 3266489917u;
+    h = h ^ (h >> 16u);
+    return f32(h) * (2.0 * PI / 4294967296.0);
+}
+
+fn receiver_gradient(c: Cascade, n: vec3<f32>) -> vec2<f32> {
+    let helper = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
+    let first = normalize(cross(n, helper));
+    let second = cross(n, first);
+    let a = (c.view_proj * vec4<f32>(first, 0.0)).xyz;
+    let b = (c.view_proj * vec4<f32>(second, 0.0)).xyz;
+    let du = vec2<f32>(a.x, b.x) * 0.5;
+    let dv = vec2<f32>(a.y, b.y) * -0.5;
+    let det = du.x * dv.y - du.y * dv.x;
+    if abs(det) < 1e-12 {
+        return vec2<f32>(0.0);
+    }
+
+    let gradient = vec2<f32>(a.z * dv.y - b.z * dv.x, du.x * b.z - du.y * a.z) / det;
+    let limit = MAX_SLOPE * c.offsets.w / (c.offsets.w + SHADOW_REACH);
+    let steepness = length(gradient);
+    if steepness > limit {
+        return gradient * (limit / steepness);
+    }
+    return gradient;
+}
+
+fn cascade_shadow(cascade: u32, position: vec4<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let c = light.cascades[cascade];
+    let rotation = shadow_rotation(world, c.offsets.z);
+    let size = vec2<f32>(textureDimensions(shadow_maps));
+    let uv_per_metre = 0.5 / c.offsets.w;
+    let metres_per_depth = 2.0 * (c.offsets.w + SHADOW_REACH);
+    let gradient = receiver_gradient(c, n);
+    let receiver = position.z - c.offsets.x;
+    let tangent = tan(light.shadows.z);
+    let smallest = MIN_FILTER_TEXELS * c.offsets.z;
+
+    let search = max(MAX_BLOCKER_DISTANCE * tangent, smallest) * uv_per_metre;
+    var blockers = 0.0;
+    var count = 0.0;
+    for (var i = 0u; i < BLOCKER_TAPS; i = i + 1u) {
+        let offset = vogel(i, BLOCKER_TAPS, rotation) * search;
+        let texel = clamp(vec2<i32>((position.xy + offset) * size), vec2<i32>(0), vec2<i32>(size) - 1);
+        let depth = textureLoad(shadow_maps, texel, cascade, 0);
+        if depth < receiver + dot(gradient, offset) {
+            blockers = blockers + depth;
+            count = count + 1.0;
         }
     }
-    return lit / 9.0;
+    if count == 0.0 {
+        return 1.0;
+    }
+
+    let gap = max(receiver - blockers / count, 0.0) * metres_per_depth;
+    let radius = clamp(gap * tangent, smallest, MAX_FILTER) * uv_per_metre;
+    var lit = 0.0;
+    for (var i = 0u; i < SHADOW_TAPS; i = i + 1u) {
+        let offset = vogel(i, SHADOW_TAPS, rotation) * radius;
+        let reference = receiver + dot(gradient, offset);
+        lit = lit + textureSampleCompareLevel(shadow_maps, shadow_sampler, position.xy + offset, cascade, reference);
+    }
+    return lit / f32(SHADOW_TAPS);
+}
+
+fn cascade_edge(cascade: u32) -> f32 {
+    return 1.0 - 4.0 * light.shadows.y - MAX_FILTER / light.cascades[cascade].offsets.w;
 }
 
 fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -56,11 +128,11 @@ fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
         return 1.0;
     }
 
-    let edge = 1.0 - 4.0 * light.shadows.y;
     for (var cascade = 0u; cascade < CASCADES; cascade = cascade + 1u) {
         let position = cascade_position(cascade, world, n);
+        let edge = cascade_edge(cascade);
         if position.w < edge && position.z <= 1.0 {
-            let lit = cascade_shadow(cascade, position);
+            let lit = cascade_shadow(cascade, position, world, n);
             let fade = smoothstep(CASCADE_BLEND * edge, edge, position.w);
             if fade <= 0.0 {
                 return lit;
@@ -69,7 +141,7 @@ fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
                 return mix(lit, 1.0, fade);
             }
             let next = cascade_position(cascade + 1u, world, n);
-            return mix(lit, cascade_shadow(cascade + 1u, next), fade);
+            return mix(lit, cascade_shadow(cascade + 1u, next, world, n), fade);
         }
     }
     return 1.0;

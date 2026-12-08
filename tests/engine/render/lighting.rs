@@ -14,7 +14,7 @@ fn lamp(range: f32) -> LightSource {
 }
 
 fn sun() -> Sunlight {
-    Sunlight { color: Vec3::new(1.0, 0.9, 0.8), strength: 1.5, shadows: true }
+    Sunlight { color: Vec3::new(1.0, 0.9, 0.8), strength: 1.5, shadows: true, radius_degrees: 0.5 }
 }
 
 fn facing(direction: Vec3) -> GlobalTransform {
@@ -231,4 +231,14 @@ fn only_baked_lamps_are_flagged_for_lightmapped_surfaces() {
     assert!(!spot.is_baked());
     assert_eq!(spot.cone.z, 1.0);
     assert_eq!(baked.irradiance(Vec3::new(0.0, -2.0, 0.0), Vec3::Y), flashlight.irradiance(Vec3::new(0.0, -2.0, 0.0), Vec3::Y));
+}
+
+#[test]
+fn the_sun_carries_its_size_for_soft_shadows() {
+    let wide = Sunlight { radius_degrees: 2.0, ..sun() };
+    let uniform = SunUniform::new(&wide, &facing(Vec3::Y), &ShadowSettings::default(), Vec3::ZERO);
+
+    assert!((uniform.shadows.z - 2f32.to_radians()).abs() < 1e-7);
+    assert!(SunUniform::none().shadows.z > 0.0);
+    assert!(lights_wgsl().contains(&format!("const SHADOW_REACH: f32 = {SHADOW_REACH:?};")));
 }

@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 #[cfg(feature = "physics")]
 use crate::physics::components::{ColliderDescriptor, ColliderKind, RigidBodyDescriptor, RigidBodyKind};
-use crate::light::{Cone, LightSource, Sunlight};
+use crate::light::{Cone, LightSource, SUN_RADIUS_DEGREES, Sunlight};
 
 use super::{
     archetypes::Archetypes,
@@ -105,9 +105,10 @@ pub(crate) fn register(archetypes: &mut Archetypes) {
         .handler(DIR_LIGHT, |_, entity, instance| {
             let light = instance.params::<SunParams>()?;
             entity.set(Sunlight {
-                color:    light.color,
-                strength: light.intensity,
-                shadows:  light.shadows,
+                color:          light.color,
+                strength:       light.intensity,
+                shadows:        light.shadows,
+                radius_degrees: light.radius_degrees,
             });
             Ok(())
         })
@@ -154,6 +155,12 @@ struct SunParams {
     color: Vec3,
     intensity: f32,
     shadows: bool,
+    #[serde(default = "sun_radius_degrees")]
+    radius_degrees: f32,
+}
+
+fn sun_radius_degrees() -> f32 {
+    SUN_RADIUS_DEGREES
 }
 
 #[cfg(feature = "physics")]

@@ -65,6 +65,26 @@ fn lit(level: f32, variance: f32) -> Gathered {
     }
 }
 
+fn floor_chart(size: UVec2, corner: Vec3) -> Chart {
+    Chart {
+        size,
+        corner,
+        u:      Vec3::new(0.1, 0.0, 0.0),
+        v:      Vec3::new(0.0, 0.0, 0.1),
+        normal: Vec3::Y,
+    }
+}
+
+fn halves(size: UVec2, variance: f32) -> Vec<Gathered> {
+    (0..size.element_product())
+        .map(|i| lit(if i % size.x < size.x / 2 { 0.0 } else { 1.0 }, variance))
+        .collect()
+}
+
+fn open() -> Tracer {
+    Tracer::new(&[], SkyCapture::uniform(Vec3::ZERO), SunLight::none(), &[])
+}
+
 fn uv_of(record: &LightmapFace, point: Vec3) -> Vec2 {
     Vec2::new(point.dot(record.u.truncate()) + record.u.w, point.dot(record.v.truncate()) + record.v.w)
 }
@@ -293,35 +313,89 @@ fn invalid_texels_take_their_neighbours() {
 }
 
 #[test]
-fn denoising_keeps_flat_light_flat() {
-    let flat = denoise(UVec2::new(4, 4), vec![lit(0.7, 0.0); 16]);
+fn charts_walk_the_face_texels() {
+    let receiver = Receiver {
+        key:    "scene.gltf/slab".to_owned(),
+        matrix: Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)),
+        shape:  cube(Vec3::new(2.0, 0.2, 2.0)),
+    };
+    let size = receiver.shape.texels(2, &settings());
+    let chart = receiver.chart(2, size);
+    let rect = FaceRect { origin: UVec2::ZERO, size };
 
-    assert!(flat.iter().all(|texel| (*texel - Vec3::splat(0.7)).abs().max_element() < 1e-5));
+    for texel in [UVec2::ZERO, UVec2::new(3, 5), size - 1] {
+        let expected = receiver.matrix.transform_point3(receiver.shape.texel_point(2, rect, texel));
+        assert!((chart.point(texel.as_ivec2()) - expected).length() < 1e-5);
+    }
+    assert!((chart.normal - Vec3::Y).length() < 1e-5);
+}
+
+#[test]
+fn denoising_keeps_flat_light_flat() {
+    let size = UVec2::new(4, 4);
+    let flat = denoise(&[floor_chart(size, Vec3::ZERO)], vec![vec![lit(0.7, 0.0); 16]], 0.1, &open());
+
+    assert!(flat[0].iter().all(|texel| (*texel - Vec3::splat(0.7)).abs().max_element() < 1e-5));
 }
 
 #[test]
 fn noise_is_smoothed_but_edges_survive() {
     let size = UVec2::new(16, 8);
+    let charts = [floor_chart(size, Vec3::ZERO)];
     let noisy: Vec<Gathered> = (0..size.element_product())
         .map(|i| lit(if i % 3 == 0 { 0.0 } else { 0.3 }, 0.01))
         .collect();
-    let smooth = denoise(size, noisy);
+    let smooth = &denoise(&charts, vec![noisy], 0.1, &open())[0];
     let mean = smooth.iter().map(|texel| texel.x).sum::<f32>() / smooth.len() as f32;
     assert!(smooth.iter().all(|texel| (texel.x - mean).abs() < 0.05), "{smooth:?}");
 
-    let edge: Vec<Gathered> = (0..size.element_product())
-        .map(|i| lit(if i % size.x < size.x / 2 { 0.0 } else { 1.0 }, 0.0))
-        .collect();
-    let kept = denoise(size, edge);
+    let kept = &denoise(&charts, vec![halves(size, 0.0)], 0.1, &open())[0];
     assert!(kept[0].x < 1e-3 && kept[size.x as usize - 1].x > 0.999);
 }
 
 #[test]
-fn finished_faces_grow_a_gutter() {
-    let block = finish_face(UVec2::new(2, 1), vec![Some(lit(1.0, 0.0)), Some(lit(1.0, 0.0))], 2);
+fn neighbouring_boxes_blend_across_the_seam() {
+    let size = UVec2::new(8, 8);
+    let left = floor_chart(size, Vec3::new(0.05, 0.0, 0.05));
+    let right = floor_chart(size, Vec3::new(0.85, 0.0, 0.05));
+    let texels = || vec![vec![lit(1.0, 0.01); 64], vec![lit(1.1, 0.01); 64]];
+    let seam = |smooth: &[Vec<Vec3>]| smooth[1][4 * 8].x - smooth[0][4 * 8 + 7].x;
+
+    let joined = denoise(&[left, right], texels(), 0.1, &open());
+    assert!(seam(&joined) < 0.05, "{}", seam(&joined));
+
+    let wall = Chart {
+        u:      Vec3::new(0.0, 0.1, 0.0),
+        normal: Vec3::X,
+        ..right
+    };
+    let apart = denoise(&[left, wall], texels(), 0.1, &open());
+    assert!((seam(&apart) - 0.1).abs() < 1e-4, "{}", seam(&apart));
+}
+
+#[test]
+fn walls_keep_the_filter_apart() {
+    let size = UVec2::new(16, 8);
+    let charts = [floor_chart(size, Vec3::new(0.05, 0.0, 0.05))];
+    let edge = (4 * size.x + 7) as usize;
+
+    let blended = denoise(&charts, vec![halves(size, 1.0)], 0.1, &open());
+    assert!(blended[0][edge].x > 0.1, "{}", blended[0][edge]);
+
+    let wall = block(Vec3::new(0.02, 1.0, 10.0), Vec3::new(0.8, 0.5, 0.4), Vec3::splat(0.5));
+    let split = Tracer::new(&[wall], SkyCapture::uniform(Vec3::ZERO), SunLight::none(), &[]);
+    let kept = denoise(&charts, vec![halves(size, 1.0)], 0.1, &split);
+    assert!(kept[0][edge].x < 1e-5, "{}", kept[0][edge]);
+    assert!(kept[0][edge + 1].x > 0.9999, "{}", kept[0][edge + 1]);
+}
+
+#[test]
+fn gutters_repeat_the_edge_texels() {
+    let block = with_gutter(UVec2::new(2, 1), &[Vec3::ONE, Vec3::splat(2.0)], 2);
 
     assert_eq!(block.len(), 6 * 5);
-    assert!(block.iter().all(|texel| (*texel - Vec3::ONE).abs().max_element() < 1e-5));
+    assert_eq!(block[0], Vec3::ONE);
+    assert_eq!(block[29], Vec3::splat(2.0));
 }
 
 #[test]

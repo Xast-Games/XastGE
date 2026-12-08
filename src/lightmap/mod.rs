@@ -1,4 +1,5 @@
 mod bake;
+mod denoise;
 mod file;
 mod layout;
 mod scene;
@@ -26,7 +27,8 @@ use crate::{
     task::Task,
 };
 
-pub use bake::{BakeScene, Baked, Gathered, Occluder, Receiver, SUN_DIFFUSE, SunLight, Tracer, bake, cosine_direction, denoise, fill_invalid, finish_face, hammersley};
+pub use bake::{BakeScene, Baked, Gathered, Occluder, Receiver, SUN_DIFFUSE, SunLight, Tracer, bake, cosine_direction, fill_invalid, hammersley, with_gutter};
+pub use denoise::{Chart, denoise};
 pub use file::{LIGHTMAP_VERSION, LightmapFiles, fingerprint, load, save};
 pub use layout::{FaceRect, LightmapBox, LightmapLayout, LightmapSettings, face_record};
 pub use scene::{Albedo, GreyboxEntry, PendingOccluder, SceneSnapshot, average_albedo, axis_scale, node_key, scene_fingerprint};

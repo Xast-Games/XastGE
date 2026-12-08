@@ -39,7 +39,6 @@ pub struct Atmosphere {
     pub ozone_width: f32,
     pub multiple_scattering: f32,
     pub ground_albedo: Vec3,
-    pub sun_radius_degrees: f32,
 }
 
 impl Default for Atmosphere {
@@ -59,7 +58,6 @@ impl Default for Atmosphere {
             ozone_width:         30.0,
             multiple_scattering: 0.25,
             ground_albedo:       Vec3::splat(0.3),
-            sun_radius_degrees:  0.5,
         }
     }
 }
@@ -86,7 +84,7 @@ impl AtmosphereUniform {
             inverse_view_proj: view.view_proj.inverse(),
             camera:            view.position.extend(altitude),
             sun:               sun.sun,
-            sun_color:         sun.color.truncate().extend(atmosphere.sun_radius_degrees.to_radians()),
+            sun_color:         sun.color.truncate().extend(sun.shadows.z),
             rayleigh:          atmosphere.rayleigh_scattering.extend(atmosphere.rayleigh_height),
             mie:               Vec4::new(
                 atmosphere.mie_scattering,

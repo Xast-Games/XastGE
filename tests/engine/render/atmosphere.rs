@@ -6,7 +6,7 @@ use xastge::{
 };
 
 fn sun() -> SunUniform {
-    let sunlight = Sunlight { color: Vec3::new(1.0, 0.9, 0.8), strength: 3.0, shadows: false };
+    let sunlight = Sunlight { color: Vec3::new(1.0, 0.9, 0.8), strength: 3.0, shadows: false, radius_degrees: 0.75 };
     let facing = GlobalTransform(Mat4::from_quat(Quat::from_rotation_arc(Vec3::Z, Vec3::new(0.6, 0.7, -0.4).normalize())));
     SunUniform::new(&sunlight, &facing, &ShadowSettings::default(), Vec3::ZERO)
 }
@@ -50,7 +50,7 @@ fn the_sky_follows_the_sun() {
     let uniform = uniform_at(Vec3::ZERO);
     assert_eq!(uniform.sun, sun().sun);
     assert_eq!(uniform.sun_color.truncate(), Vec3::new(1.0, 0.9, 0.8));
-    assert!((uniform.sun_color.w - Atmosphere::default().sun_radius_degrees.to_radians()).abs() < 1e-7);
+    assert!((uniform.sun_color.w - 0.75f32.to_radians()).abs() < 1e-7);
 }
 
 #[test]

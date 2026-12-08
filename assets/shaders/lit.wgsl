@@ -118,7 +118,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     let sun_dir = normalize(light.sun.xyz);
     let sun_color = sun_radiance();
     let n_dot_l = max(dot(n, sun_dir), 0.0);
-    let shadow = shadow_factor(world, n);
+    let shadow = shadow_factor(world, surface);
     let sun = sun_color * n_dot_l * shadow;
 
     let ambient = indirect_light(n, occlusion, input.lightmap);

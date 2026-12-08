@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use glam::{Mat4, UVec2, Vec2, Vec3};
+use glam::{IVec2, Mat4, UVec2, Vec2, Vec3};
 use rapier3d::parry::{
     query::{Ray, RayCast},
     shape::{FeatureId, TriMesh},
@@ -18,6 +18,7 @@ use crate::{
 };
 
 use super::{
+    denoise::{Chart, denoise},
     layout::{FaceRect, LightmapBox, LightmapLayout, LightmapSettings},
     sky::SkyCapture,
 };
@@ -29,12 +30,7 @@ const LAMP_RADIUS: f32 = 0.05;
 const REACH: f32 = 10_000.0;
 const INVALID_SHARE: f32 = 0.25;
 const ALBEDO_LIMIT: f32 = 0.95;
-const DENOISE_STEPS: [i32; 4] = [1, 2, 4, 8];
-const DENOISE_KERNEL: [f32; 3] = [0.375, 0.25, 0.0625];
-const VARIANCE_KERNEL: [f32; 2] = [0.5, 0.25];
-const DENOISE_SIGMA: f32 = 4.0;
-const DENOISE_EPSILON: f32 = 1e-6;
-const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+pub(super) const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SunLight {
@@ -84,6 +80,22 @@ pub struct Receiver {
     pub key: String,
     pub matrix: Mat4,
     pub shape: LightmapBox,
+}
+
+impl Receiver {
+    pub fn chart(&self, face: usize, size: UVec2) -> Chart {
+        let rect = FaceRect { origin: UVec2::ZERO, size };
+        let at = |texel: UVec2| self.matrix.transform_point3(self.shape.texel_point(face, rect, texel));
+        let corner = at(UVec2::ZERO);
+        let [normal, _, _] = CUBOID_FACES[face];
+        Chart {
+            size,
+            corner,
+            u:      at(UVec2::X) - corner,
+            v:      at(UVec2::Y) - corner,
+            normal: self.matrix.inverse().transpose().transform_vector3(normal).normalize_or(normal),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -285,6 +297,12 @@ impl Tracer {
         total
     }
 
+    pub fn connects(&self, from: Vec3, to: Vec3, normal: Vec3) -> bool {
+        let offset = to - from;
+        let distance = offset.length();
+        distance < 1e-4 || !self.blocked(&Ray::new(from + normal * RAY_OFFSET, offset / distance), distance)
+    }
+
     fn blocked(&self, ray: &Ray, distance: f32) -> bool {
         self.mesh.as_ref().is_some_and(|mesh| mesh.intersects_local_ray(ray, distance))
     }
@@ -315,43 +333,43 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
     let total: usize = jobs.iter().map(|job| job.rect.size.element_product() as usize).sum::<usize>().max(1);
     let done = AtomicUsize::new(0);
 
-    let blocks: Vec<Option<Vec<Vec3>>> = jobs
+    let charts: Vec<Chart> = jobs
+        .iter()
+        .map(|job| scene.receivers[job.owner].chart(job.face, job.rect.size))
+        .collect();
+
+    let gathered: Option<Vec<Vec<Gathered>>> = jobs
         .par_iter()
-        .map(|job| {
+        .zip(&charts)
+        .map(|(job, chart)| {
             if ctx.is_cancelled() {
                 return None;
             }
-            let receiver = &scene.receivers[job.owner];
-            let [normal, _, _] = CUBOID_FACES[job.face];
-            let normal = receiver.matrix.inverse().transpose().transform_vector3(normal).normalize_or(normal);
-
             let size = job.rect.size;
-            let mut texels = Vec::with_capacity(size.element_product() as usize);
+            let mut texels = Vec::with_capacity(chart.area());
             for y in 0..size.y {
                 for x in 0..size.x {
                     let texel = UVec2::new(x, y);
-                    let point = receiver.matrix.transform_point3(receiver.shape.texel_point(job.face, job.rect, texel));
                     let at = job.rect.origin + texel;
-                    texels.push(tracer.gather(point, normal, settings, at.y * layout.size.x + at.x));
+                    texels.push(tracer.gather(chart.point(texel.as_ivec2()), chart.normal, settings, at.y * layout.size.x + at.x));
                 }
             }
 
             let area = texels.len();
             let finished = done.fetch_add(area, Ordering::Relaxed) + area;
-            ctx.report(finished as f32 / total as f32 * 0.99);
-            Some(finish_face(size, texels, settings.gutter))
+            ctx.report(finished as f32 / total as f32 * 0.95);
+            Some(fill_invalid(size, texels))
         })
         .collect();
-
-    if ctx.is_cancelled() {
+    let Some(gathered) = gathered.filter(|_| !ctx.is_cancelled()) else {
         return Err("Lightmap bake was cancelled".to_owned());
-    }
+    };
+    let smooth = denoise(&charts, gathered, settings.texel, &tracer);
+    ctx.report(0.99);
 
     let mut atlas = vec![Vec3::ZERO; layout.size.element_product() as usize];
-    for (job, block) in jobs.iter().zip(blocks) {
-        let Some(block) = block else {
-            continue;
-        };
+    for (job, texels) in jobs.iter().zip(smooth) {
+        let block = with_gutter(job.rect.size, &texels, settings.gutter);
         let padded = job.rect.size + UVec2::splat(2 * settings.gutter);
         let corner = job.rect.origin - UVec2::splat(settings.gutter);
         for y in 0..padded.y {
@@ -370,16 +388,13 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
     })
 }
 
-pub fn finish_face(size: UVec2, texels: Vec<Option<Gathered>>, gutter: u32) -> Vec<Vec3> {
-    let filled = fill_invalid(size, texels);
-    let smooth = denoise(size, filled);
-
+pub fn with_gutter(size: UVec2, texels: &[Vec3], gutter: u32) -> Vec<Vec3> {
     let padded = size + UVec2::splat(2 * gutter);
     let mut block = Vec::with_capacity(padded.element_product() as usize);
     for y in 0..padded.y {
         for x in 0..padded.x {
-            let inner = (UVec2::new(x, y).as_ivec2() - gutter as i32).clamp(glam::IVec2::ZERO, size.as_ivec2() - 1);
-            block.push(smooth[(inner.y * size.x as i32 + inner.x) as usize]);
+            let inner = (UVec2::new(x, y).as_ivec2() - gutter as i32).clamp(IVec2::ZERO, size.as_ivec2() - 1);
+            block.push(texels[(inner.y * size.x as i32 + inner.x) as usize]);
         }
     }
     block
@@ -428,59 +443,6 @@ where
 }
 
 const NEIGHBOURS: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
-
-pub fn denoise(size: UVec2, texels: Vec<Gathered>) -> Vec<Vec3> {
-    let width = size.x as i32;
-    let height = size.y as i32;
-    let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < width && y < height;
-    let index = |x: i32, y: i32| (y * width + x) as usize;
-
-    let mut current = texels;
-    for step in DENOISE_STEPS {
-        let mut next = current.clone();
-        for y in 0..height {
-            for x in 0..width {
-                let mut spread = 0.0;
-                let mut spread_weight = 0.0;
-                for dy in -1..=1_i32 {
-                    for dx in -1..=1_i32 {
-                        if inside(x + dx, y + dy) {
-                            let w = VARIANCE_KERNEL[dx.unsigned_abs() as usize] * VARIANCE_KERNEL[dy.unsigned_abs() as usize];
-                            spread += current[index(x + dx, y + dy)].variance * w;
-                            spread_weight += w;
-                        }
-                    }
-                }
-                let tolerance = DENOISE_SIGMA * (spread / spread_weight).sqrt() + DENOISE_EPSILON;
-
-                let level = current[index(x, y)].radiance.dot(LUMINANCE);
-                let mut radiance = Vec3::ZERO;
-                let mut variance = 0.0;
-                let mut weight = 0.0;
-                for dy in -2..=2_i32 {
-                    for dx in -2..=2_i32 {
-                        let (nx, ny) = (x + dx * step, y + dy * step);
-                        if !inside(nx, ny) {
-                            continue;
-                        }
-                        let sample = current[index(nx, ny)];
-                        let edge = (-(sample.radiance.dot(LUMINANCE) - level).abs() / tolerance).exp();
-                        let w = DENOISE_KERNEL[dx.unsigned_abs() as usize] * DENOISE_KERNEL[dy.unsigned_abs() as usize] * edge;
-                        radiance += sample.radiance * w;
-                        variance += sample.variance * w * w;
-                        weight += w;
-                    }
-                }
-                next[index(x, y)] = Gathered {
-                    radiance: radiance / weight,
-                    variance: variance / (weight * weight),
-                };
-            }
-        }
-        current = next;
-    }
-    current.into_iter().map(|texel| texel.radiance).collect()
-}
 
 pub fn hammersley(index: u32, count: u32) -> Vec2 {
     Vec2::new(index as f32 / count as f32, index.reverse_bits() as f32 * 2.328_306_4e-10)
