@@ -10,7 +10,7 @@ fn at(position: Vec3) -> GlobalTransform {
 }
 
 fn lamp(range: f32) -> LightSource {
-    LightSource { color: Vec3::ONE, intensity: 1000.0, range, cone: None }
+    LightSource { color: Vec3::ONE, intensity: 1000.0, range, cone: None, baked: true }
 }
 
 fn sun() -> Sunlight {
@@ -170,4 +170,65 @@ fn shared_wgsl_follows_the_rust_limits() {
     let source = lights_wgsl();
     assert!(source.contains(&format!("const CASCADES: u32 = {SHADOW_CASCADES}u;")));
     assert!(source.contains(&format!("const MAX_LIGHTS: u32 = {MAX_LIGHTS}u;")));
+}
+
+#[test]
+fn lightmap_records_match_the_shader_layout() {
+    assert_eq!(size_of::<LightmapFace>(), 3 * 16);
+    assert_eq!(size_of::<InstanceUniform>(), 80);
+    assert!(size_of::<InstanceUniform>() <= 128);
+
+    let source = lights_wgsl();
+    assert!(source.contains(&format!("const LIGHTMAP_FACES: u32 = {LIGHTMAP_FACES}u;")));
+    assert!(source.contains(&format!("const NO_LIGHTMAP: u32 = {NO_LIGHTMAP}u;")));
+}
+
+#[test]
+fn instances_without_a_slot_skip_the_lightmap() {
+    let transform = at(Vec3::new(1.0, 2.0, 3.0));
+
+    let plain = InstanceUniform::new(&transform, None);
+    let baked = InstanceUniform::new(&transform, Some(&LightmapSlot { base: 12 }));
+
+    assert_eq!(plain.transform, transform.matrix());
+    assert_eq!(plain.lightmap.x, NO_LIGHTMAP);
+    assert_eq!(baked.lightmap.x, 12);
+}
+
+#[test]
+fn lamp_irradiance_follows_the_shader_falloff() {
+    let bulb = GpuLight::new(&lamp(10.0), &at(Vec3::new(0.0, 2.0, 0.0)));
+
+    let below = bulb.irradiance(Vec3::ZERO, Vec3::Y);
+    let fade = 1.0 - (2.0f32 / 10.0).powi(4);
+    let expected = 1000.0 * INTENSITY_SCALE * fade * fade / 4.0;
+    assert!((below.x - expected).abs() < 1e-5, "{below} vs {expected}");
+
+    assert_eq!(bulb.irradiance(Vec3::ZERO, Vec3::NEG_Y), Vec3::ZERO);
+    assert_eq!(bulb.irradiance(Vec3::new(0.0, -9.0, 0.0), Vec3::Y), Vec3::ZERO);
+    assert!(bulb.irradiance(Vec3::ZERO, Vec3::X).x.abs() < 1e-6);
+}
+
+#[test]
+fn spot_lamps_stay_dark_outside_their_cone() {
+    let spot = LightSource { cone: Some(Cone { inner_degrees: 25.0, outer_degrees: 35.0 }), ..lamp(10.0) };
+    let placement = GlobalTransform(Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)) * Mat4::from_quat(Quat::from_rotation_x(-90f32.to_radians())));
+    let gpu = GpuLight::new(&spot, &placement);
+
+    assert!(gpu.irradiance(Vec3::ZERO, Vec3::Y).x > 0.0);
+    assert_eq!(gpu.irradiance(Vec3::new(3.0, 0.0, 0.0), Vec3::Y), Vec3::ZERO);
+}
+
+#[test]
+fn only_baked_lamps_are_flagged_for_lightmapped_surfaces() {
+    let placement = at(Vec3::ZERO);
+    let baked = GpuLight::new(&lamp(10.0), &placement);
+    let flashlight = GpuLight::new(&LightSource { baked: false, ..lamp(10.0) }, &placement);
+    let spot = GpuLight::new(&LightSource { cone: Some(Cone { inner_degrees: 25.0, outer_degrees: 35.0 }), baked: false, ..lamp(10.0) }, &placement);
+
+    assert!(baked.is_baked());
+    assert!(!flashlight.is_baked());
+    assert!(!spot.is_baked());
+    assert_eq!(spot.cone.z, 1.0);
+    assert_eq!(baked.irradiance(Vec3::new(0.0, -2.0, 0.0), Vec3::Y), flashlight.irradiance(Vec3::new(0.0, -2.0, 0.0), Vec3::Y));
 }

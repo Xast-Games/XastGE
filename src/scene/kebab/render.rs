@@ -336,7 +336,7 @@ impl Module for KebabRenderModule {
     }
 }
 
-fn library_of(entity: EntityView<'_>) -> Option<Arc<SurfaceLibrary>> {
+pub fn library_of(entity: EntityView<'_>) -> Option<Arc<SurfaceLibrary>> {
     let mut current = Some(entity);
     while let Some(node) = current {
         if let Some(surfaces) = node.try_cloned::<&SceneSurfaces>() {

@@ -152,7 +152,7 @@ impl<V: Send + Sync + 'static> Mesh<V> {
     }
 }
 
-const CUBOID_FACES: [[Vec3; 3]; 6] = [
+pub const CUBOID_FACES: [[Vec3; 3]; 6] = [
     [Vec3::X,     Vec3::NEG_Z, Vec3::Y],
     [Vec3::NEG_X, Vec3::Z,     Vec3::Y],
     [Vec3::Y,     Vec3::X,     Vec3::NEG_Z],

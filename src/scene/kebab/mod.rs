@@ -19,7 +19,7 @@ pub use surfaces::{ROOM, Room, SceneSurfaces, Surface, SurfaceLibrary, Trim, fac
 #[cfg(feature = "app")]
 pub use render::{
     GreyboxLook, GreyboxPart, GreyboxPiece, GreyboxSpawned, KebabRenderModule, ModelCache, ModelSpawned, WallBand, band_mesh,
-    greybox_faces_mesh, greybox_mesh, greybox_pieces,
+    greybox_faces_mesh, greybox_mesh, greybox_pieces, library_of,
     srgb_to_linear,
 };
 pub use terrain::{TERRAIN_NOISE, TERRAIN_PEAK, TERRAIN_PLATEAU, TERRAIN_RIDGE, TERRAIN_VALLEY};

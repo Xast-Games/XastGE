@@ -87,6 +87,7 @@ pub(crate) fn register(archetypes: &mut Archetypes) {
                 intensity: light.intensity,
                 range:     light.range,
                 cone:      None,
+                baked:     light.baked,
             });
             Ok(())
         })
@@ -97,6 +98,7 @@ pub(crate) fn register(archetypes: &mut Archetypes) {
                 intensity: light.intensity,
                 range:     light.range,
                 cone:      Some(Cone { inner_degrees: light.inner_angle, outer_degrees: light.outer_angle }),
+                baked:     light.baked,
             });
             Ok(())
         })
@@ -126,6 +128,8 @@ struct PointParams {
     color: Vec3,
     intensity: f32,
     range: f32,
+    #[serde(default = "scene_lights_are_baked")]
+    baked: bool,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +140,12 @@ struct SpotParams {
     range: f32,
     inner_angle: f32,
     outer_angle: f32,
+    #[serde(default = "scene_lights_are_baked")]
+    baked: bool,
+}
+
+fn scene_lights_are_baked() -> bool {
+    true
 }
 
 #[derive(Deserialize)]

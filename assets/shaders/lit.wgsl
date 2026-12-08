@@ -17,8 +17,6 @@ const OCCLUSION_FLOOR: f32 = 0.2;
 @group(0) @binding(7) var occlusion_tex: texture_2d<f32>;
 @group(0) @binding(8) var occlusion_sampler: sampler;
 
-var<push_constant> transform: mat4x4<f32>;
-
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -32,16 +30,19 @@ struct VertexOutput {
     @location(2) texcoord: vec2<f32>,
     @location(3) tangent: vec3<f32>,
     @location(4) bitangent: vec3<f32>,
+    @location(5) lightmap: vec2<f32>,
 }
 
 @vertex
 fn vertex(input: VertexInput) -> VertexOutput {
     var out: VertexOutput;
+    let transform = instance.transform;
     let world = transform * vec4<f32>(input.position, 1.0);
 
     out.world = world.xyz;
     out.normal = (transform * vec4<f32>(input.normal, 0.0)).xyz;
     out.texcoord = input.texcoord;
+    out.lightmap = lightmap_uv(input.position, input.normal);
 
     let local = abs(input.normal);
     let normal = normalize(out.normal);
@@ -120,12 +121,16 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     let shadow = shadow_factor(world, n);
     let sun = sun_color * n_dot_l * shadow;
 
-    let ambient = ambient_light(n, occlusion);
+    let ambient = indirect_light(n, occlusion, input.lightmap);
 
     var color = albedo * (sun * 0.9 + ambient) + sun * blinn(n, sun_dir, v, roughness);
 
+    let lightmapped = input.lightmap.x >= 0.0;
     let count = min(lights.count.x, MAX_LIGHTS);
     for (var i = 0u; i < count; i = i + 1u) {
+        if lightmapped && lights.items[i].cone.w > 0.5 {
+            continue;
+        }
         color = color + local_light(i, world, n, v, albedo, roughness);
     }
 

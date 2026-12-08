@@ -27,12 +27,19 @@ pub const SHADOW_CASCADES: usize = 4;
 pub const SHADOW_REACH: f32 = 4000.0;
 pub const SKY_VIEW_SIZE: UVec2 = UVec2::new(192, 108);
 pub const SKY_VIEW_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+pub const LIGHTMAP_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+pub const LIGHTMAP_FACES: usize = 6;
+pub const NO_LIGHTMAP: u32 = u32::MAX;
 
 pub const ENVIRONMENT_WGSL: &str = include_str!("../../assets/shaders/common/environment.wgsl");
 
 pub fn lights_wgsl() -> String {
     [
-        &format!("const CASCADES: u32 = {SHADOW_CASCADES}u;\nconst MAX_LIGHTS: u32 = {MAX_LIGHTS}u;"),
+        &format!(
+            "const CASCADES: u32 = {SHADOW_CASCADES}u;\nconst MAX_LIGHTS: u32 = {MAX_LIGHTS}u;\n\
+             const LIGHTMAP_FACES: u32 = {LIGHTMAP_FACES}u;\nconst NO_LIGHTMAP: u32 = {NO_LIGHTMAP}u;"
+        )
+        .as_str(),
         ENVIRONMENT_WGSL,
         include_str!("../../assets/shaders/common/lights.wgsl"),
     ]
@@ -190,9 +197,36 @@ impl GpuLight {
             position:  transform.translation().extend(light.range),
             color:     light.color.extend(light.intensity * INTENSITY_SCALE),
             direction: (transform.rotation() * Vec3::NEG_Z).normalize_or(Vec3::NEG_Y).extend(0.0),
-            cone,
+            cone:      cone.with_w(if light.baked { 1.0 } else { 0.0 }),
         }
     }
+
+    pub fn is_baked(&self) -> bool {
+        self.cone.w > 0.5
+    }
+
+    pub fn irradiance(&self, point: Vec3, normal: Vec3) -> Vec3 {
+        let offset = self.position.truncate() - point;
+        let dist = offset.length();
+        let reach = self.position.w;
+        if dist >= reach || dist <= 1e-4 {
+            return Vec3::ZERO;
+        }
+
+        let l = offset / dist;
+        let fade = (1.0 - (dist / reach).powi(4)).clamp(0.0, 1.0);
+        let mut attenuation = fade * fade / (dist * dist).max(0.01);
+        if self.cone.z > 0.5 {
+            let along = (-l).dot(self.direction.truncate().normalize_or_zero());
+            attenuation *= smoothstep(self.cone.y, self.cone.x, along);
+        }
+        self.color.truncate() * self.color.w * attenuation * normal.dot(l).max(0.0)
+    }
+}
+
+fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[repr(C)]
@@ -233,13 +267,44 @@ pub struct EnvironmentUniform {
     pub sun: Vec4,
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct LightmapFace {
+    pub normal: Vec4,
+    pub u: Vec4,
+    pub v: Vec4,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct InstanceUniform {
+    pub transform: Mat4,
+    pub lightmap: UVec4,
+}
+
+impl InstanceUniform {
+    pub fn new(transform: &GlobalTransform, slot: Option<&LightmapSlot>) -> InstanceUniform {
+        InstanceUniform {
+            transform: transform.matrix(),
+            lightmap:  UVec4::new(slot.map_or(NO_LIGHTMAP, |slot| slot.base), 0, 0, 0),
+        }
+    }
+}
+
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LightmapSlot {
+    pub base: u32,
+}
+
 #[derive(Component)]
 pub struct Lighting {
     shadow_layers: [Texture; SHADOW_CASCADES],
     sky_view: Texture,
+    lightmap: Texture,
     sun: BufferHandle,
     lights: BufferHandle,
     environment: BufferHandle,
+    lightmap_faces: BufferHandle,
     sun_uniform: SunUniform,
     resource: ShaderResource,
     shadow_resource: ShaderResource,
@@ -262,7 +327,7 @@ impl Lighting {
             width:          SKY_VIEW_SIZE.x,
             height:         SKY_VIEW_SIZE.y,
             format:         SKY_VIEW_FORMAT,
-            usage:          TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+            usage:          TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
             address_mode_u: AddressMode::Repeat,
             label:          "Sky view".to_owned(),
             ..Default::default()
@@ -270,14 +335,15 @@ impl Lighting {
 
         let sun = registry.new_buffer::<SunUniform>(render_device, 1, BufferUsages::UNIFORM);
         let lights = registry.new_buffer::<LightsUniform>(render_device, 1, BufferUsages::UNIFORM);
-        let environment = registry.new_buffer::<EnvironmentUniform>(render_device, 1, BufferUsages::UNIFORM | BufferUsages::STORAGE);
+        let environment = registry.new_buffer::<EnvironmentUniform>(
+            render_device,
+            1,
+            BufferUsages::UNIFORM | BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+        );
+        let lightmap = Lighting::lightmap_texture(render_device, UVec2::ONE);
+        let lightmap_faces = registry.new_buffer::<LightmapFace>(render_device, 1, BufferUsages::STORAGE);
 
-        let resource = ShaderResource::builder()
-            .with_buffer(registry.get_buffer(sun).expect("Sun buffer was just created"))
-            .with_buffer(registry.get_buffer(lights).expect("Lights buffer was just created"))
-            .with_buffer(registry.get_buffer(environment).expect("Environment buffer was just created"))
-            .with_texture(&sky_view, TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER)
-            .build(render_device, &Lighting::layout(render_device));
+        let resource = Lighting::resource_of(render_device, registry, [sun, lights, environment, lightmap_faces], &sky_view, &lightmap);
         let shadow_resource = ShaderResource::builder()
             .with_texture(&shadow_map, TextureResourceUsage::TEXTURE)
             .build(render_device, &Lighting::shadow_layout(render_device));
@@ -285,9 +351,11 @@ impl Lighting {
         Lighting {
             shadow_layers,
             sky_view,
+            lightmap,
             sun,
             lights,
             environment,
+            lightmap_faces,
             sun_uniform: SunUniform::none(),
             resource,
             shadow_resource,
@@ -310,7 +378,69 @@ impl Lighting {
                 buffer_type: BufferBindingType::Uniform,
             })
             .with_texture(&Lighting::sky_view_descriptor(TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER))
+            .with_texture(&TextureResourceDescriptor {
+                usage:                TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
+                sample_type:          Some(TextureSampleType::Float { filterable: true }),
+                sampler_binding_type: Some(SamplerBindingType::Filtering),
+                dimension:            TextureDimension::D2,
+                view_dimension:       TextureViewDimension::D2,
+                format:               LIGHTMAP_FORMAT,
+            })
+            .with_buffer(&BufferResourceDescriptor {
+                visibility:  ShaderStages::VERTEX,
+                buffer_type: BufferBindingType::Storage { read_only: true },
+            })
             .build(render_device)
+    }
+
+    pub fn lightmap_texture(render_device: &RenderDevice, size: UVec2) -> Texture {
+        Texture::new(render_device, TextureDescriptor {
+            width:  size.x,
+            height: size.y,
+            format: LIGHTMAP_FORMAT,
+            label:  "Lightmap".to_owned(),
+            ..Default::default()
+        })
+    }
+
+    fn resource_of(
+        render_device: &RenderDevice,
+        registry: &RenderRegistry,
+        buffers: [BufferHandle; 4],
+        sky_view: &Texture,
+        lightmap: &Texture,
+    ) -> ShaderResource {
+        let [sun, lights, environment, faces] = buffers.map(|handle| registry.get_buffer(handle).expect("Lighting owns its buffers"));
+        let sampled = TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER;
+        ShaderResource::builder()
+            .with_buffer(sun)
+            .with_buffer(lights)
+            .with_buffer(environment)
+            .with_texture(sky_view, sampled)
+            .with_texture(lightmap, sampled)
+            .with_buffer(faces)
+            .build(render_device, &Lighting::layout(render_device))
+    }
+
+    pub fn set_lightmap(&mut self, render_device: &RenderDevice, registry: &mut RenderRegistry, lightmap: Texture, faces: &[LightmapFace]) {
+        let zero = [LightmapFace::zeroed()];
+        let faces = if faces.is_empty() { &zero[..] } else { faces };
+        let buffer = registry.new_buffer::<LightmapFace>(render_device, faces.len(), BufferUsages::STORAGE);
+        if let Some(storage) = registry.get_buffer(buffer)
+            && let Err(e) = storage.fill_exact(render_device, 0, faces)
+        {
+            log::error!("Cannot upload lightmap faces: {e}");
+        }
+        registry.remove_buffer(self.lightmap_faces);
+        self.lightmap_faces = buffer;
+        self.lightmap = lightmap;
+        self.resource = Lighting::resource_of(
+            render_device,
+            registry,
+            [self.sun, self.lights, self.environment, self.lightmap_faces],
+            &self.sky_view,
+            &self.lightmap,
+        );
     }
 
     pub fn shadow_layout(render_device: &RenderDevice) -> ShaderResourceLayout {

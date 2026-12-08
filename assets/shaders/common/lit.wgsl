@@ -3,6 +3,17 @@ struct CameraUniform {
     view_proj: mat4x4<f32>,
 }
 
+struct Instance {
+    transform: mat4x4<f32>,
+    lightmap: vec4<u32>,
+}
+
+struct LightmapFace {
+    normal: vec4<f32>,
+    u: vec4<f32>,
+    v: vec4<f32>,
+}
+
 const CASCADE_BLEND: f32 = 0.85;
 
 @group(1) @binding(0) var<uniform> cam_uniform: CameraUniform;
@@ -11,7 +22,12 @@ const CASCADE_BLEND: f32 = 0.85;
 @group(2) @binding(2) var<uniform> environment: Environment;
 @group(2) @binding(3) var sky_view: texture_2d<f32>;
 @group(2) @binding(4) var sky_sampler: sampler;
+@group(2) @binding(5) var lightmap: texture_2d<f32>;
+@group(2) @binding(6) var lightmap_sampler: sampler;
+@group(2) @binding(7) var<storage, read> lightmap_faces: array<LightmapFace>;
 @group(3) @binding(0) var shadow_maps: texture_depth_2d_array;
+
+var<push_constant> instance: Instance;
 
 fn cascade_position(cascade: u32, world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let c = light.cascades[cascade];
@@ -65,6 +81,32 @@ fn sun_radiance() -> vec3<f32> {
 
 fn ambient_light(n: vec3<f32>, occlusion: f32) -> vec3<f32> {
     return mix(environment.ground.rgb, environment.sky.rgb, n.y * 0.5 + 0.5) * lights.ambient.x * occlusion;
+}
+
+fn lightmap_uv(position: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
+    let base = instance.lightmap.x;
+    if base == NO_LIGHTMAP {
+        return vec2<f32>(-1.0);
+    }
+
+    var best = lightmap_faces[base];
+    var score = dot(best.normal.xyz, normal);
+    for (var i = 1u; i < LIGHTMAP_FACES; i = i + 1u) {
+        let face = lightmap_faces[base + i];
+        let s = dot(face.normal.xyz, normal);
+        if s > score {
+            best = face;
+            score = s;
+        }
+    }
+    return vec2<f32>(dot(position, best.u.xyz) + best.u.w, dot(position, best.v.xyz) + best.v.w);
+}
+
+fn indirect_light(n: vec3<f32>, occlusion: f32, uv: vec2<f32>) -> vec3<f32> {
+    if uv.x < 0.0 {
+        return ambient_light(n, occlusion);
+    }
+    return textureSampleLevel(lightmap, lightmap_sampler, uv, 0.0).rgb * lights.ambient.x * occlusion;
 }
 
 fn fog_amount(world: vec3<f32>) -> f32 {

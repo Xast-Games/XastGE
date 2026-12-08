@@ -268,6 +268,28 @@ impl Texture {
         );
     }
 
+    pub fn write_bytes(&self, render_device: &RenderDevice, data: &[u8], bytes_per_texel: u32) {
+        render_device.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture:   self.texture(),
+                mip_level: 0,
+                origin:    wgpu::Origin3d::ZERO,
+                aspect:    wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset:         0,
+                bytes_per_row:  Some(bytes_per_texel * self.descriptor.width),
+                rows_per_image: Some(self.descriptor.height),
+            },
+            wgpu::Extent3d {
+                width:                 self.descriptor.width,
+                height:                self.descriptor.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     /// Resizes the texture to match a new surface size.
     pub fn resize(&mut self, render_device: &RenderDevice, size: UVec2) {
         let mut descr = self.descriptor.clone();

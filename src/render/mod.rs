@@ -13,6 +13,7 @@ pub mod registry;
 pub mod material;
 pub mod pass;
 pub mod draw_context;
+pub mod readback;
 pub mod shader;
 pub mod shader_resource;
 pub use crate::mesh;

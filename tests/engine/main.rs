@@ -3,6 +3,9 @@ mod mesh;
 mod task;
 mod world;
 
+#[cfg(all(feature = "app", feature = "scene", feature = "physics"))]
+mod lightmap;
+
 #[cfg(feature = "render")]
 mod render {
     mod atmosphere;

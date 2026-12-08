@@ -14,6 +14,7 @@ pub struct LightSource {
     pub intensity: f32,
     pub range: f32,
     pub cone: Option<Cone>,
+    pub baked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -1,0 +1,117 @@
+use std::{
+    fs::File,
+    io::BufWriter,
+    path::{Path, PathBuf},
+};
+
+use glam::{UVec2, Vec3, Vec4};
+use image::{Rgb, codecs::hdr::HdrEncoder};
+use serde::{Deserialize, Serialize};
+
+use crate::render::lighting::{LIGHTMAP_FACES, LightmapFace};
+
+use super::bake::Baked;
+
+pub const LIGHTMAP_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LightmapFiles {
+    pub image: PathBuf,
+    pub manifest: PathBuf,
+}
+
+impl LightmapFiles {
+    pub fn beside(scene: &Path) -> LightmapFiles {
+        LightmapFiles {
+            image:    scene.with_extension("lightmap.hdr"),
+            manifest: scene.with_extension("lightmap.json"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Manifest {
+    version: u32,
+    texel: f32,
+    size: UVec2,
+    fingerprint: String,
+    instances: Vec<ManifestInstance>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ManifestInstance {
+    key: String,
+    faces: Vec<[Vec4; 3]>,
+}
+
+pub fn save(files: &LightmapFiles, baked: &Baked, texel: f32) -> Result<(), String> {
+    let pixels: Vec<Rgb<f32>> = baked.texels.iter().map(|value| Rgb(value.to_array())).collect();
+    let image = File::create(&files.image).map_err(|e| format!("Cannot create `{}`: {e}", files.image.display()))?;
+    HdrEncoder::new(BufWriter::new(image))
+        .encode(&pixels, baked.size.x as usize, baked.size.y as usize)
+        .map_err(|e| format!("Cannot write `{}`: {e}", files.image.display()))?;
+
+    let manifest = Manifest {
+        version:     LIGHTMAP_VERSION,
+        texel,
+        size:        baked.size,
+        fingerprint: format!("{:016x}", baked.fingerprint),
+        instances:   baked.keys
+            .iter()
+            .zip(baked.faces.chunks_exact(LIGHTMAP_FACES))
+            .map(|(key, faces)| ManifestInstance {
+                key:   key.clone(),
+                faces: faces.iter().map(|face| [face.normal, face.u, face.v]).collect(),
+            })
+            .collect(),
+    };
+    let text = serde_json::to_string_pretty(&manifest).map_err(|e| format!("Cannot encode lightmap manifest: {e}"))?;
+    std::fs::write(&files.manifest, text).map_err(|e| format!("Cannot write `{}`: {e}", files.manifest.display()))
+}
+
+pub fn load(files: &LightmapFiles) -> Result<Option<Baked>, String> {
+    if !files.manifest.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&files.manifest).map_err(|e| format!("Cannot read `{}`: {e}", files.manifest.display()))?;
+    let manifest: Manifest = serde_json::from_str(&text).map_err(|e| format!("Cannot parse `{}`: {e}", files.manifest.display()))?;
+    if manifest.version != LIGHTMAP_VERSION {
+        return Err(format!("`{}` has version {}, expected {LIGHTMAP_VERSION}", files.manifest.display(), manifest.version));
+    }
+
+    let image = image::open(&files.image)
+        .map_err(|e| format!("Cannot load `{}`: {e}", files.image.display()))?
+        .to_rgb32f();
+    if UVec2::new(image.width(), image.height()) != manifest.size {
+        return Err(format!("`{}` does not match its manifest size", files.image.display()));
+    }
+
+    let mut keys = Vec::with_capacity(manifest.instances.len());
+    let mut faces = Vec::with_capacity(manifest.instances.len() * LIGHTMAP_FACES);
+    for instance in manifest.instances {
+        if instance.faces.len() != LIGHTMAP_FACES {
+            return Err(format!("`{}`: `{}` has {} faces", files.manifest.display(), instance.key, instance.faces.len()));
+        }
+        keys.push(instance.key);
+        faces.extend(instance.faces.into_iter().map(|[normal, u, v]| LightmapFace { normal, u, v }));
+    }
+
+    Ok(Some(Baked {
+        size:        manifest.size,
+        texels:      image.pixels().map(|pixel| Vec3::from_array(pixel.0)).collect(),
+        keys,
+        faces,
+        fingerprint: u64::from_str_radix(&manifest.fingerprint, 16).unwrap_or_default(),
+    }))
+}
+
+pub fn fingerprint(parts: impl IntoIterator<Item = u32>) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for byte in part.to_le_bytes() {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}

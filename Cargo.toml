@@ -11,7 +11,7 @@ app = ["render", "dep:pollster"]
 # GPU rendering, meshes, materials, textures. Mutually coupled with `ui` (the render registry
 # uses the glyph atlas, and UI materials draw through the render device), so enabling either
 # enables both.
-render = ["ui", "dep:wgpu", "dep:glfw", "dep:image", "dep:tobj", "dep:bitflags", "dep:slotmap", "dep:pretty-type-name", "dep:gltf"]
+render = ["ui", "dep:wgpu", "dep:glfw", "dep:image", "dep:tobj", "dep:bitflags", "dep:slotmap", "dep:pretty-type-name", "dep:gltf", "dep:half"]
 # MVU UI framework (`ui::UiApp`), Taffy layout, glyph atlas and the UI renderer. Requires `render` to draw.
 ui = ["render", "dep:ab_glyph", "dep:taffy"]
 # Developer overlay (Dear ImGui) drawn through the UI renderer. Not in `default`: it compiles C++.
@@ -50,6 +50,7 @@ thiserror = "2.0.18"
 ab_glyph = { version = "0.2.32", optional = true }
 bitflags = { version = "2.11.0", optional = true }
 gltf = { version = "1.4.1", features = ["extras"], optional = true }
+half = { version = "2.7.1", optional = true }
 image = { version = "0.25.9", optional = true }
 pretty-type-name = { version = "1.0.1", optional = true }
 slotmap = { version = "1.1.1", optional = true }

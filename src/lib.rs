@@ -19,6 +19,8 @@ pub mod time;
 pub mod gamepad;
 #[cfg(feature = "scene")]
 pub mod scene;
+#[cfg(all(feature = "app", feature = "scene", feature = "physics"))]
+pub mod lightmap;
 pub mod task;
 pub mod terrain;
 pub mod world;

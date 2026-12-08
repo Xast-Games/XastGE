@@ -107,7 +107,7 @@ mod draw {
         render::{
             RenderModule, RenderSurface,
             camera::{CameraBuffer, PerspectiveCamera},
-            lighting::{Lighting, cast_shadows},
+            lighting::{InstanceUniform, Lighting, LightmapSlot, cast_shadows},
             pass::DrawDescriptor,
             registry::RenderRegistry,
             types::*,
@@ -147,7 +147,7 @@ mod draw {
         let cameras = world.query::<&CameraBuffer>()
             .with(PerspectiveCamera::id())
             .build();
-        let drawables = world.query::<(&MeshHandle<V>, &M, &GlobalTransform)>().build();
+        let drawables = world.query::<(&MeshHandle<V>, &M, &GlobalTransform, Option<&LightmapSlot>)>().build();
 
         world.system_named::<(
             &mut RenderSlot,
@@ -167,10 +167,11 @@ mod draw {
                     let lit = [camera.resource(), lighting.resource(), lighting.shadow_resource()];
                     let globals = if M::LIT { &lit[..] } else { &lit[..1] };
 
-                    drawables.each(|(mesh, material, transform)| {
+                    drawables.each(|(mesh, material, transform, slot)| {
+                        let instance = InstanceUniform::new(transform, slot);
                         pass.draw(device, registry, DrawDescriptor {
                             drawable:                Some(mesh),
-                            instance_data:           Some(transform),
+                            instance_data:           Some(&instance),
                             global_shader_resources: globals,
                             material,
                         });

@@ -176,7 +176,7 @@ fn spawn_creates_entities_with_components() {
 
     assert_eq!(room.parent().map(|p| p.id()), Some(report.root));
     assert_eq!(crate_entity.parent().map(|p| p.id()), Some(room.id()));
-    assert_eq!(room.try_cloned::<&LightSource>().map(|l| (l.intensity, l.range, l.cone)), Some((1000.0, 10.0, None)));
+    assert_eq!(room.try_cloned::<&LightSource>().map(|l| (l.intensity, l.range, l.cone, l.baked)), Some((1000.0, 10.0, None, true)));
     #[cfg(feature = "physics")]
     {
         assert_eq!(
@@ -579,6 +579,35 @@ fn editor_lights_become_engine_lights() {
         world.entity_from_id(report.entities[1]).try_cloned::<&Sunlight>(),
         Some(Sunlight { color: Vec3::new(1.0, 0.9, 0.8), strength: 1.5, shadows: true })
     );
+}
+
+#[test]
+fn editor_lights_bake_unless_told_otherwise() {
+    let lamp = |baked: Option<bool>| {
+        let mut params = json!({ "color": "(1.0, 1.0, 1.0)", "intensity": 1000.0, "range": 10.0, "shadows": false });
+        if let Some(baked) = baked {
+            params["baked"] = json!(baked);
+        }
+        params
+    };
+    let scene = scene(
+        json!([0, 1, 2]),
+        json!([
+            node("old", [0.0; 3], json!([{ "id": "point_light", "params": lamp(None) }])),
+            node("baked", [0.0; 3], json!([{ "id": "point_light", "params": lamp(Some(true)) }])),
+            node("dynamic", [0.0; 3], json!([{ "id": "point_light", "params": lamp(Some(false)) }])),
+        ]),
+    );
+
+    let world = world();
+    let report = spawn_scene(&world, &scene, Transform::default());
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+
+    let baked: Vec<bool> = report.entities
+        .iter()
+        .map(|entity| world.entity_from_id(*entity).cloned::<&LightSource>().baked)
+        .collect();
+    assert_eq!(baked, vec![true, true, false]);
 }
 
 #[cfg(feature = "app")]

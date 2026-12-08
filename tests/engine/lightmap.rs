@@ -1,0 +1,412 @@
+use std::time::{Duration, Instant};
+
+use bytemuck::Zeroable;
+use glam::{Mat4, UVec2, Vec2, Vec3, Vec4};
+use xastge::{
+    light::LightSource,
+    lightmap::*,
+    math::GlobalTransform,
+    mesh::{CUBOID_FACES, Mesh},
+    render::lighting::{GpuLight, LIGHTMAP_FACES, LightmapFace},
+    task::Task,
+};
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn wait<T: Send + 'static>(task: &Task<T>) -> Option<T> {
+    let start = Instant::now();
+    while start.elapsed() < PATIENCE {
+        if let Some(value) = task.take() {
+            return Some(value);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    None
+}
+
+fn settings() -> LightmapSettings {
+    LightmapSettings {
+        samples: 64,
+        ..Default::default()
+    }
+}
+
+fn cube(size: Vec3) -> LightmapBox {
+    LightmapBox {
+        size,
+        scale: Vec3::ONE,
+        faces: [true; LIGHTMAP_FACES],
+    }
+}
+
+fn block(size: Vec3, at: Vec3, albedo: Vec3) -> Occluder {
+    Occluder {
+        mesh:   Mesh::cuboid_faces(size, [true; 6]),
+        matrix: Mat4::from_translation(at),
+        albedo,
+    }
+}
+
+fn lamp(at: Vec3) -> GpuLight {
+    let source = LightSource {
+        color:     Vec3::ONE,
+        intensity: 1000.0,
+        range:     10.0,
+        cone:      None,
+        baked:     true,
+    };
+    GpuLight::new(&source, &GlobalTransform(Mat4::from_translation(at)))
+}
+
+fn lit(level: f32, variance: f32) -> Gathered {
+    Gathered {
+        radiance: Vec3::splat(level),
+        variance,
+    }
+}
+
+fn uv_of(record: &LightmapFace, point: Vec3) -> Vec2 {
+    Vec2::new(point.dot(record.u.truncate()) + record.u.w, point.dot(record.v.truncate()) + record.v.w)
+}
+
+#[test]
+fn faces_get_one_texel_per_ten_centimetres() {
+    let item = cube(Vec3::new(2.0, 0.5, 1.0));
+    let settings = LightmapSettings::default();
+
+    assert_eq!(item.texels(2, &settings), UVec2::new(20, 10));
+    assert_eq!(item.texels(0, &settings), UVec2::new(10, 5));
+}
+
+#[test]
+fn scaled_boxes_get_more_texels() {
+    let item = LightmapBox {
+        scale: Vec3::new(2.0, 1.0, 1.0),
+        ..cube(Vec3::new(2.0, 0.5, 1.0))
+    };
+
+    assert_eq!(item.texels(2, &LightmapSettings::default()), UVec2::new(40, 10));
+}
+
+#[test]
+fn huge_faces_are_capped() {
+    let settings = LightmapSettings::default();
+    let item = cube(Vec3::new(1000.0, 1.0, 1000.0));
+
+    assert_eq!(item.texels(2, &settings), UVec2::splat(settings.max_face_texels));
+}
+
+#[test]
+fn packed_faces_stay_apart() {
+    let settings = LightmapSettings::default();
+    let boxes = [
+        cube(Vec3::new(2.0, 0.5, 1.0)),
+        LightmapBox {
+            faces: [true, false, true, false, false, false],
+            ..cube(Vec3::splat(0.3))
+        },
+    ];
+    let layout = LightmapLayout::pack(&boxes, &settings).expect("Two small boxes fit");
+
+    assert_eq!(layout.rects.len(), 2);
+    assert!(layout.rects[1][1].is_none());
+    assert!(layout.rects[1][3].is_none());
+
+    let gutter = UVec2::splat(settings.gutter);
+    let padded: Vec<(UVec2, UVec2)> = layout.rects
+        .iter()
+        .flatten()
+        .flatten()
+        .map(|rect| (rect.origin - gutter, rect.origin + rect.size + gutter))
+        .collect();
+    assert_eq!(padded.len(), 8);
+    for (index, (low, high)) in padded.iter().enumerate() {
+        assert!(high.x <= layout.size.x && high.y <= layout.size.y);
+        for (other_low, other_high) in &padded[index + 1..] {
+            let apart = high.x <= other_low.x || other_high.x <= low.x || high.y <= other_low.y || other_high.y <= low.y;
+            assert!(apart, "{low}..{high} overlaps {other_low}..{other_high}");
+        }
+    }
+}
+
+#[test]
+fn scenes_too_large_for_the_atlas_do_not_pack() {
+    let settings = LightmapSettings {
+        max_size: 256,
+        ..Default::default()
+    };
+
+    assert!(LightmapLayout::pack(&[cube(Vec3::splat(100.0))], &settings).is_none());
+}
+
+#[test]
+fn empty_scenes_pack_into_one_texel() {
+    let layout = LightmapLayout::pack(&[], &LightmapSettings::default()).expect("Nothing always fits");
+
+    assert_eq!(layout.size.y, 1);
+    assert!(layout.faces(&[]).is_empty());
+}
+
+#[test]
+fn face_records_hit_texel_centres() {
+    let item = cube(Vec3::new(2.0, 0.5, 1.0));
+    let layout = LightmapLayout::pack(&[item], &LightmapSettings::default()).expect("One box fits");
+    let records = layout.faces(&[item]);
+    assert_eq!(records.len(), LIGHTMAP_FACES);
+
+    for (face, record) in records.iter().enumerate() {
+        let rect = layout.rects[0][face].expect("All faces are visible");
+        assert_eq!(record.normal.truncate(), CUBOID_FACES[face][0]);
+        for texel in [UVec2::ZERO, rect.size - 1, UVec2::new(rect.size.x / 2, 0)] {
+            let point = item.texel_point(face, rect, texel);
+            let normal = CUBOID_FACES[face][0];
+            assert!((point.dot(normal) - item.extent(normal) * 0.5).abs() < 1e-5);
+
+            let at = uv_of(record, point) * layout.size.as_vec2();
+            let expected = (rect.origin + texel).as_vec2() + 0.5;
+            assert!((at - expected).abs().max_element() < 1e-3, "face {face} texel {texel}: {at} vs {expected}");
+        }
+    }
+}
+
+#[test]
+fn hidden_faces_have_empty_records() {
+    let item = LightmapBox {
+        faces: [false, false, true, false, false, false],
+        ..cube(Vec3::ONE)
+    };
+    let layout = LightmapLayout::pack(&[item], &LightmapSettings::default()).expect("One face fits");
+    let records = layout.faces(&[item]);
+
+    assert_eq!(records[0], LightmapFace::zeroed());
+    assert_eq!(records[2].normal, Vec4::new(0.0, 1.0, 0.0, 0.0));
+}
+
+#[test]
+fn sky_lookup_matches_the_shader_mapping() {
+    assert!((sky_uv(Vec3::Y).y - 1.0).abs() < 1e-5);
+    assert!(sky_uv(Vec3::NEG_Y).y.abs() < 1e-5);
+    assert!((sky_uv(Vec3::X) - Vec2::splat(0.5)).abs().max_element() < 1e-5);
+}
+
+#[test]
+fn sky_capture_reads_half_floats() {
+    let texels = vec![Vec3::new(1.0, 2.0, 0.5); 4];
+    let bytes = encode_rgba16f(&texels);
+    assert_eq!(bytes.len(), 4 * 8);
+
+    let sky = SkyCapture::from_rgba16f(UVec2::new(2, 2), &bytes);
+    assert_eq!(sky.texels, texels);
+    assert_eq!(sky.radiance(Vec3::new(0.3, 0.8, -0.2).normalize()), Vec3::new(1.0, 2.0, 0.5));
+}
+
+#[test]
+fn samples_cover_the_hemisphere() {
+    for index in 0..64 {
+        let xi = hammersley(index, 64);
+        assert!(xi.cmpge(Vec2::ZERO).all() && xi.cmplt(Vec2::ONE).all());
+
+        let normal = Vec3::new(0.2, 0.9, -0.3).normalize();
+        let dir = cosine_direction(xi, normal);
+        assert!((dir.length() - 1.0).abs() < 1e-4);
+        assert!(dir.dot(normal) >= -1e-4);
+    }
+}
+
+#[test]
+fn open_sky_gives_its_irradiance() {
+    let tracer = Tracer::new(&[], SkyCapture::uniform(Vec3::splat(2.0)), SunLight::none(), &[]);
+    let gathered = tracer.gather(Vec3::ZERO, Vec3::Y, &settings(), 7).expect("Nothing blocks the sky");
+
+    assert!((gathered.radiance - Vec3::splat(2.0)).abs().max_element() < 1e-4);
+    assert!(gathered.variance < 1e-6);
+}
+
+#[test]
+fn a_roof_blocks_the_sky() {
+    let roof = block(Vec3::new(20.0, 0.2, 20.0), Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO);
+    let tracer = Tracer::new(&[roof], SkyCapture::uniform(Vec3::ONE), SunLight::none(), &[]);
+    let gathered = tracer.gather(Vec3::ZERO, Vec3::Y, &settings(), 7).expect("The roof faces down");
+
+    assert!(gathered.radiance.x < 0.2, "{}", gathered.radiance);
+    assert!(gathered.variance > 0.0);
+}
+
+#[test]
+fn sunlit_walls_bounce_light() {
+    let wall = block(Vec3::new(1.0, 10.0, 10.0), Vec3::new(1.5, 0.0, 0.0), Vec3::splat(0.5));
+    let sun = SunLight {
+        direction: Vec3::new(-1.0, 1.0, 0.0).normalize(),
+        radiance:  Vec3::ONE,
+    };
+    let dark = SkyCapture::uniform(Vec3::ZERO);
+
+    let bounced = Tracer::new(std::slice::from_ref(&wall), dark.clone(), sun, &[])
+        .gather(Vec3::ZERO, Vec3::X, &settings(), 3)
+        .expect("The wall faces the point")
+        .radiance;
+    let direct_only = Tracer::new(&[wall], dark, sun, &[])
+        .gather(Vec3::ZERO, Vec3::X, &LightmapSettings { bounces: 0, ..settings() }, 3)
+        .expect("The wall faces the point")
+        .radiance;
+
+    assert!(bounced.x > 0.1, "{bounced}");
+    assert_eq!(direct_only, Vec3::ZERO);
+}
+
+#[test]
+fn lamps_light_what_they_see() {
+    let bulb = lamp(Vec3::new(0.0, 2.0, 0.0));
+    let tracer = Tracer::new(&[], SkyCapture::uniform(Vec3::ZERO), SunLight::none(), &[bulb]);
+    let lit = tracer.gather(Vec3::ZERO, Vec3::Y, &settings(), 5).expect("Nothing blocks the lamp").radiance;
+    let expected = bulb.irradiance(Vec3::ZERO, Vec3::Y);
+
+    assert!(expected.x > 0.0);
+    assert!((lit - expected).abs().max_element() < expected.x * 0.01, "{lit} vs {expected}");
+}
+
+#[test]
+fn walls_cast_lamp_shadows() {
+    let bulb = lamp(Vec3::new(0.0, 2.0, 0.0));
+    let slab = block(Vec3::new(4.0, 0.2, 4.0), Vec3::new(0.0, 1.0, 0.0), Vec3::splat(0.5));
+    let tracer = Tracer::new(&[slab], SkyCapture::uniform(Vec3::ZERO), SunLight::none(), &[bulb]);
+    let shaded = tracer.gather(Vec3::ZERO, Vec3::Y, &settings(), 5).expect("The slab faces down").radiance;
+
+    assert!(shaded.x < bulb.irradiance(Vec3::ZERO, Vec3::Y).x * 0.01, "{shaded}");
+}
+
+#[test]
+fn points_inside_geometry_are_invalid() {
+    let closed = block(Vec3::ONE, Vec3::ZERO, Vec3::splat(0.5));
+    let tracer = Tracer::new(&[closed], SkyCapture::uniform(Vec3::ONE), SunLight::none(), &[]);
+
+    assert!(tracer.gather(Vec3::ZERO, Vec3::Y, &settings(), 1).is_none());
+}
+
+#[test]
+fn invalid_texels_take_their_neighbours() {
+    let filled = fill_invalid(UVec2::new(3, 1), vec![Some(Vec3::ONE), None, Some(Vec3::splat(3.0))]);
+    assert_eq!(filled, vec![Vec3::ONE, Vec3::splat(2.0), Vec3::splat(3.0)]);
+
+    let empty = fill_invalid(UVec2::new(2, 1), vec![None, None]);
+    assert_eq!(empty, vec![Vec3::ZERO; 2]);
+}
+
+#[test]
+fn denoising_keeps_flat_light_flat() {
+    let flat = denoise(UVec2::new(4, 4), vec![lit(0.7, 0.0); 16]);
+
+    assert!(flat.iter().all(|texel| (*texel - Vec3::splat(0.7)).abs().max_element() < 1e-5));
+}
+
+#[test]
+fn noise_is_smoothed_but_edges_survive() {
+    let size = UVec2::new(16, 8);
+    let noisy: Vec<Gathered> = (0..size.element_product())
+        .map(|i| lit(if i % 3 == 0 { 0.0 } else { 0.3 }, 0.01))
+        .collect();
+    let smooth = denoise(size, noisy);
+    let mean = smooth.iter().map(|texel| texel.x).sum::<f32>() / smooth.len() as f32;
+    assert!(smooth.iter().all(|texel| (texel.x - mean).abs() < 0.05), "{smooth:?}");
+
+    let edge: Vec<Gathered> = (0..size.element_product())
+        .map(|i| lit(if i % size.x < size.x / 2 { 0.0 } else { 1.0 }, 0.0))
+        .collect();
+    let kept = denoise(size, edge);
+    assert!(kept[0].x < 1e-3 && kept[size.x as usize - 1].x > 0.999);
+}
+
+#[test]
+fn finished_faces_grow_a_gutter() {
+    let block = finish_face(UVec2::new(2, 1), vec![Some(lit(1.0, 0.0)), Some(lit(1.0, 0.0))], 2);
+
+    assert_eq!(block.len(), 6 * 5);
+    assert!(block.iter().all(|texel| (*texel - Vec3::ONE).abs().max_element() < 1e-5));
+}
+
+#[test]
+fn baking_fills_the_atlas() {
+    let size = Vec3::new(2.0, 0.2, 2.0);
+    let floor = Receiver {
+        key:    "scene.gltf/floor".to_owned(),
+        matrix: Mat4::IDENTITY,
+        shape:  cube(size),
+    };
+    let scene = BakeScene {
+        receivers:   vec![floor],
+        occluders:   vec![block(size, Vec3::ZERO, Vec3::splat(0.5))],
+        sun:         SunLight::none(),
+        lamps:       Vec::new(),
+        fingerprint: 42,
+    };
+    let settings = LightmapSettings {
+        samples: 16,
+        ..Default::default()
+    };
+
+    let task = Task::spawn(move |ctx| Some(bake(&scene, SkyCapture::uniform(Vec3::ONE), &settings, ctx)));
+    let baked = wait(&task).expect("Bake finishes").expect("Bake succeeds");
+
+    assert_eq!(baked.keys, vec!["scene.gltf/floor".to_owned()]);
+    assert_eq!(baked.faces.len(), LIGHTMAP_FACES);
+    assert_eq!(baked.fingerprint, 42);
+    assert_eq!(baked.texels.len(), baked.size.element_product() as usize);
+
+    let at = (uv_of(&baked.faces[2], Vec3::new(0.0, 0.1, 0.0)) * baked.size.as_vec2()).as_uvec2();
+    let top = baked.texels[(at.y * baked.size.x + at.x) as usize];
+    assert!((top - Vec3::ONE).abs().max_element() < 1e-3, "{top}");
+}
+
+#[test]
+fn fingerprints_follow_the_geometry() {
+    let receiver = |at: Vec3| Receiver {
+        key:    "scene.gltf/wall".to_owned(),
+        matrix: Mat4::from_translation(at),
+        shape:  cube(Vec3::ONE),
+    };
+
+    let here = scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::Y, &[]);
+    assert_eq!(here, scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::Y, &[]));
+    assert_ne!(here, scene_fingerprint(&[receiver(Vec3::X)], Vec3::Y, &[]));
+    assert_ne!(here, scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::X, &[]));
+    assert_ne!(
+        scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::Y, &[lamp(Vec3::Y)]),
+        scene_fingerprint(&[receiver(Vec3::ZERO)], Vec3::Y, &[lamp(Vec3::X)]),
+    );
+}
+
+#[test]
+fn lightmap_files_round_trip() {
+    let dir = std::env::temp_dir().join(format!("xastge-lightmap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("Temp dir is writable");
+    let files = LightmapFiles::beside(&dir.join("scene.gltf"));
+    assert_eq!(files.image, dir.join("scene.lightmap.hdr"));
+    assert_eq!(files.manifest, dir.join("scene.lightmap.json"));
+
+    let record = LightmapFace {
+        normal: Vec4::new(0.0, 1.0, 0.0, 0.0),
+        u:      Vec4::new(0.5, 0.0, 0.0, 0.25),
+        v:      Vec4::new(0.0, 0.0, -0.5, 0.75),
+    };
+    let baked = Baked {
+        size:        UVec2::new(2, 1),
+        texels:      vec![Vec3::new(0.5, 1.0, 2.0), Vec3::new(0.25, 0.0, 4.0)],
+        keys:        vec!["scene.gltf/floor".to_owned()],
+        faces:       vec![record; LIGHTMAP_FACES],
+        fingerprint: 0xdead_beef,
+    };
+
+    save(&files, &baked, 0.1).expect("Lightmap saves");
+    let loaded = load(&files).expect("Lightmap loads").expect("Lightmap exists");
+    let missing = load(&LightmapFiles::beside(&dir.join("missing.gltf"))).expect("Missing files are not an error");
+    std::fs::remove_dir_all(&dir).ok();
+
+    assert_eq!(loaded.size, baked.size);
+    assert_eq!(loaded.keys, baked.keys);
+    assert_eq!(loaded.faces, baked.faces);
+    assert_eq!(loaded.fingerprint, baked.fingerprint);
+    for (loaded, baked) in loaded.texels.iter().zip(&baked.texels) {
+        assert!((*loaded - *baked).abs().max_element() < baked.max_element() * 0.02, "{loaded} vs {baked}");
+    }
+    assert!(missing.is_none());
+}

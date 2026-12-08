@@ -1,0 +1,159 @@
+use std::cmp::Reverse;
+
+use bytemuck::Zeroable;
+use glam::{UVec2, Vec2, Vec3};
+
+use crate::{
+    mesh::CUBOID_FACES,
+    render::lighting::{LIGHTMAP_FACES, LightmapFace},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightmapSettings {
+    pub texel: f32,
+    pub gutter: u32,
+    pub max_face_texels: u32,
+    pub max_size: u32,
+    pub samples: u32,
+    pub bounces: u32,
+}
+
+impl Default for LightmapSettings {
+    fn default() -> Self {
+        LightmapSettings {
+            texel:           0.1,
+            gutter:          2,
+            max_face_texels: 1024,
+            max_size:        8192,
+            samples:         512,
+            bounces:         3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightmapBox {
+    pub size: Vec3,
+    pub scale: Vec3,
+    pub faces: [bool; LIGHTMAP_FACES],
+}
+
+impl LightmapBox {
+    pub fn extent(&self, axis: Vec3) -> f32 {
+        self.size.dot(axis.abs())
+    }
+
+    pub fn texels(&self, face: usize, settings: &LightmapSettings) -> UVec2 {
+        let [_, u, v] = CUBOID_FACES[face];
+        let count = |axis: Vec3| {
+            let world = self.extent(axis) * self.scale.dot(axis.abs());
+            ((world / settings.texel).ceil() as u32).clamp(1, settings.max_face_texels)
+        };
+        UVec2::new(count(u), count(v))
+    }
+
+    pub fn texel_point(&self, face: usize, rect: FaceRect, texel: UVec2) -> Vec3 {
+        let [normal, u, v] = CUBOID_FACES[face];
+        let st = (texel.as_vec2() + 0.5) / rect.size.as_vec2() - 0.5;
+        normal * self.size * 0.5 + u * st.x * self.extent(u) + v * st.y * self.extent(v)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FaceRect {
+    pub origin: UVec2,
+    pub size: UVec2,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightmapLayout {
+    pub size: UVec2,
+    pub gutter: u32,
+    pub rects: Vec<[Option<FaceRect>; LIGHTMAP_FACES]>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PackItem {
+    owner: usize,
+    face: usize,
+    size: UVec2,
+}
+
+impl LightmapLayout {
+    pub fn pack(boxes: &[LightmapBox], settings: &LightmapSettings) -> Option<LightmapLayout> {
+        let mut items = Vec::new();
+        for (owner, item) in boxes.iter().enumerate() {
+            for face in (0..LIGHTMAP_FACES).filter(|face| item.faces[*face]) {
+                items.push(PackItem { owner, face, size: item.texels(face, settings) });
+            }
+        }
+        items.sort_by_key(|item| Reverse((item.size.y, item.size.x)));
+
+        let mut width = 256.min(settings.max_size);
+        loop {
+            if let Some(layout) = shelf_pack(&items, boxes.len(), width, settings.gutter)
+                && layout.size.y <= width
+            {
+                return Some(layout);
+            }
+            if width >= settings.max_size {
+                return None;
+            }
+            width = (width * 2).min(settings.max_size);
+        }
+    }
+
+    pub fn faces(&self, boxes: &[LightmapBox]) -> Vec<LightmapFace> {
+        let atlas = self.size.as_vec2();
+        let mut faces = Vec::with_capacity(boxes.len() * LIGHTMAP_FACES);
+        for (item, rects) in boxes.iter().zip(&self.rects) {
+            for (face, rect) in rects.iter().enumerate() {
+                faces.push(rect.map_or(LightmapFace::zeroed(), |rect| face_record(item, face, rect, atlas)));
+            }
+        }
+        faces
+    }
+}
+
+pub fn face_record(item: &LightmapBox, face: usize, rect: FaceRect, atlas: Vec2) -> LightmapFace {
+    let [normal, u, v] = CUBOID_FACES[face];
+    let size = rect.size.as_vec2();
+    let origin = rect.origin.as_vec2();
+    let axis = |axis: Vec3, texels: f32, start: f32, atlas: f32| {
+        (axis * (texels / (item.extent(axis).max(1e-6) * atlas))).extend((start + 0.5 * texels) / atlas)
+    };
+
+    LightmapFace {
+        normal: normal.extend(0.0),
+        u:      axis(u, size.x, origin.x, atlas.x),
+        v:      axis(v, size.y, origin.y, atlas.y),
+    }
+}
+
+fn shelf_pack(items: &[PackItem], owners: usize, width: u32, gutter: u32) -> Option<LightmapLayout> {
+    let mut rects = vec![[None; LIGHTMAP_FACES]; owners];
+    let mut cursor = UVec2::ZERO;
+    let mut shelf = 0;
+    for item in items {
+        let padded = item.size + UVec2::splat(2 * gutter);
+        if padded.x > width {
+            return None;
+        }
+        if cursor.x + padded.x > width {
+            cursor = UVec2::new(0, cursor.y + shelf);
+            shelf = 0;
+        }
+        rects[item.owner][item.face] = Some(FaceRect {
+            origin: cursor + UVec2::splat(gutter),
+            size:   item.size,
+        });
+        cursor.x += padded.x;
+        shelf = shelf.max(padded.y);
+    }
+
+    Some(LightmapLayout {
+        size: UVec2::new(width, (cursor.y + shelf).max(1)),
+        gutter,
+        rects,
+    })
+}
