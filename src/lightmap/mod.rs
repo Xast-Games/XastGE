@@ -24,7 +24,7 @@ use crate::{
         readback::Readback,
         registry::RenderRegistry,
     },
-    scene::kebab::{Greybox, GreyboxSpawned, KebabRenderModule, KebabSceneRoot, ModelRef, Room},
+    scene::kebab::{Decal, DecalPiece, Greybox, GreyboxSpawned, KebabRenderModule, KebabSceneRoot, ModelRef, Room},
     task::Task,
     unwrap::LightmapMesh,
 };
@@ -230,6 +230,7 @@ impl Module for LightmapModule {
         world.component::<LightmapSlot>();
         world.component::<LightmapApplied>();
         world.component::<ModelPiece>();
+        world.component::<DecalPiece>();
         world.component::<LightmapMesh>();
         world.component::<Lightmapper>().add_trait::<flecs::Singleton>();
         world.set(Lightmapper::default());
@@ -275,6 +276,10 @@ impl Module for LightmapModule {
         let spawned = world.query::<Option<&LightmapApplied>>()
             .with(GreyboxSpawned::id())
             .without(ModelRef::id())
+            .without(Decal::id())
+            .build();
+        let decals = world.query::<Option<&LightmapApplied>>()
+            .with(DecalPiece::id())
             .build();
         let pieces = world.query::<(&ModelPiece, Option<&LightmapApplied>)>()
             .with(LightmapMesh::id())
@@ -326,6 +331,20 @@ impl Module for LightmapModule {
                     }
                     entity.set(LightmapApplied { generation });
                 });
+                decals.each_entity(|entity, applied| {
+                    if applied.is_some_and(|applied| applied.generation == generation) {
+                        return;
+                    }
+                    match slots.and_then(|slots| entity.parent().and_then(node_key).and_then(|key| slots.get(&key).copied())) {
+                        Some(base) => {
+                            entity.set(LightmapSlot { base });
+                        }
+                        None => {
+                            entity.remove(LightmapSlot::id());
+                        }
+                    }
+                    entity.set(LightmapApplied { generation });
+                });
 
                 if fresh && let Some(installed) = &lightmapper.installed {
                     let fingerprint = queries.snapshot(lighting).fingerprint;
@@ -348,6 +367,7 @@ impl SceneQueries {
             greyboxes: world.query::<(&Greybox, &GlobalTransform)>()
                 .with(GreyboxSpawned::id())
                 .without(ModelRef::id())
+                .without(Decal::id())
                 .build(),
             models:    world.query::<(&ModelPiece, &LightmapMesh, &GlobalTransform)>().build(),
             rooms:     world.query::<(&Room, &GlobalTransform)>().build(),

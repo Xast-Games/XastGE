@@ -18,6 +18,7 @@ use super::{
 
 pub const PREFAB_REF:      &str = "prefab_ref";
 pub const MODEL_REF:       &str = "model_ref";
+pub const DECAL:           &str = "decal";
 pub const COLLIDER_BOX:    &str = "collider_box";
 pub const COLLIDER_SPHERE: &str = "collider_sphere";
 pub const TRIGGER:         &str = "trigger";
@@ -38,6 +39,13 @@ struct ModelParams {
     path: String,
     #[serde(default)]
     lightmap: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct DecalParams {
+    texture: String,
+    width: f32,
+    height: f32,
 }
 
 #[derive(Component, Debug, Clone, PartialEq)]
@@ -61,6 +69,13 @@ impl KebabNodeInfo {
 pub struct ModelRef {
     pub path: PathBuf,
     pub lightmap: bool,
+}
+
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct Decal {
+    pub texture: PathBuf,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -88,6 +103,21 @@ pub(crate) fn register(archetypes: &mut Archetypes) {
             entity.set(ModelRef {
                 path:     context.path(&model.path),
                 lightmap: model.lightmap,
+            });
+            Ok(())
+        })
+        .handler(DECAL, |context, entity, instance| {
+            let decal = instance.params::<DecalParams>()?;
+            if decal.texture.is_empty() {
+                return Err(ArchetypeError::Invalid("decal has no texture".to_owned()));
+            }
+            if !(decal.width > 0.0 && decal.height > 0.0) {
+                return Err(ArchetypeError::Invalid(format!("decal is {} x {}, both sides must be positive", decal.width, decal.height)));
+            }
+            entity.set(Decal {
+                texture: context.path(&decal.texture),
+                width:   decal.width,
+                height:  decal.height,
             });
             Ok(())
         })

@@ -319,6 +319,88 @@ fn models_get_lightmaps_only_when_asked() {
     assert_eq!(lightmaps, vec![false, true]);
 }
 
+#[test]
+fn decals_read_their_texture_and_size() {
+    let poster = json!({ "id": "decal", "params": { "texture": "posters/cat.png", "width": 0.6, "height": 0.9 } });
+    let blank = json!({ "id": "decal", "params": { "texture": "", "width": 1.0, "height": 1.0 } });
+    let flat = json!({ "id": "decal", "params": { "texture": "posters/cat.png", "width": 1.0, "height": 0.0 } });
+    let scene = scene(
+        json!([0, 1, 2]),
+        json!([node("poster", [0.0; 3], json!([poster])), node("blank", [0.0; 3], json!([blank])), node("flat", [0.0; 3], json!([flat]))]),
+    );
+    let world = world();
+    let report = spawn_scene(&world, &scene, Transform::default());
+
+    let decal = world.entity_from_id(report.entities[0]).cloned::<&Decal>();
+    assert!(decal.texture.ends_with("posters/cat.png"), "{}", decal.texture.display());
+    assert_eq!((decal.width, decal.height), (0.6, 0.9));
+    assert!(report.issues.iter().any(|issue| issue.node == "blank" && issue.message.contains("texture")));
+    assert!(report.issues.iter().any(|issue| issue.node == "flat" && issue.message.contains("positive")));
+}
+
+fn poster() -> Decal {
+    Decal {
+        texture: PathBuf::from("posters/cat.png"),
+        width:   0.6,
+        height:  0.9,
+    }
+}
+
+fn wall() -> Mat4 {
+    Mat4::from_translation(Vec3::new(0.0, 1.5, 5.0))
+}
+
+fn facing_room(at: Vec3) -> Mat4 {
+    Mat4::from_rotation_translation(Quat::from_rotation_y(std::f32::consts::PI), at)
+}
+
+#[test]
+fn decals_lie_on_the_wall_they_face() {
+    let fit = decal_on(&poster(), facing_room(Vec3::new(1.0, 1.5, 4.85)), &boxed(Vec3::new(4.0, 3.0, 0.2)), wall())
+        .expect("The poster hangs on the inner face");
+
+    assert_eq!(fit.face, GreyboxFace::NegZ);
+    assert!((fit.gap - 0.05).abs() < 1e-4, "{}", fit.gap);
+    for vertex in &fit.mesh.vertices {
+        assert_eq!(vertex.normal, Vec3::NEG_Z);
+        assert!((vertex.position.z + 0.1 + DECAL_LIFT).abs() < 1e-4, "{}", vertex.position);
+        assert!((vertex.position.x - 1.0).abs() <= 0.3 + 1e-4);
+        assert!(vertex.position.y.abs() <= 0.45 + 1e-4);
+    }
+    let top_right = fit.mesh.vertices
+        .iter()
+        .find(|vertex| vertex.texcoord == Vec2::new(1.0, 0.0))
+        .expect("The quad has a top right corner");
+    assert!((top_right.position - Vec3::new(0.7, 0.45, -0.1 - DECAL_LIFT)).length() < 1e-4, "{}", top_right.position);
+}
+
+#[test]
+fn decals_skip_walls_they_do_not_touch() {
+    let wall_box = boxed(Vec3::new(4.0, 3.0, 0.2));
+    let away = Mat4::from_translation(Vec3::new(1.0, 1.5, 4.85));
+    let far = facing_room(Vec3::new(1.0, 1.5, 4.9 - DECAL_REACH - 0.05));
+    let beside = facing_room(Vec3::new(2.5, 1.5, 4.85));
+    let ball = Greybox { shape: GreyboxShape::Sphere, ..wall_box.clone() };
+
+    assert!(decal_on(&poster(), away, &wall_box, wall()).is_none());
+    assert!(decal_on(&poster(), far, &wall_box, wall()).is_none());
+    assert!(decal_on(&poster(), beside, &wall_box, wall()).is_none());
+    assert!(decal_on(&poster(), facing_room(Vec3::new(1.0, 1.5, 4.85)), &ball, wall()).is_none());
+}
+
+#[test]
+fn loose_decals_keep_their_own_frame() {
+    let mesh = decal_mesh(&poster());
+
+    assert_eq!(mesh.indices.len(), 6);
+    for vertex in &mesh.vertices {
+        assert_eq!(vertex.normal, Vec3::Z);
+        assert_eq!(vertex.position.z, 0.0);
+        assert_eq!(vertex.position.x.abs(), 0.3);
+        assert_eq!(vertex.position.y.abs(), 0.45);
+    }
+}
+
 fn anchors(world: &World) -> Vec<Anchor> {
     let mut out = Vec::new();
     world.query::<&TerrainAnchor>().build().each(|anchor| out.push(anchor.0.clone()));

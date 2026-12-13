@@ -23,7 +23,8 @@ use crate::{
 };
 
 use super::{
-    builtin::ModelRef,
+    builtin::{Decal, ModelRef},
+    decal::{DecalFit, decal_mesh, decal_on},
     document::{Greybox, GreyboxColor, GreyboxFace, GreyboxShape},
     surfaces::{Room, SceneSurfaces, Surface, SurfaceLibrary, Trim, face_surface, face_trim},
 };
@@ -33,6 +34,12 @@ pub struct ModelSpawned;
 
 #[derive(Component)]
 pub struct GreyboxSpawned;
+
+#[derive(Component)]
+pub struct DecalSpawned;
+
+#[derive(Component)]
+pub struct DecalPiece;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GreyboxKey {
@@ -88,6 +95,7 @@ pub struct ModelCache {
     models: HashMap<ModelKey, Option<Arc<[GltfModelPiece]>>>,
     greybox_meshes: HashMap<GreyboxKey, MeshHandle<Vertex>>,
     greybox_materials: HashMap<GreyboxLook, Option<LitMaterial>>,
+    decal_materials: HashMap<PathBuf, Option<LitMaterial>>,
 }
 
 impl ModelCache {
@@ -157,6 +165,36 @@ impl ModelCache {
                 }
             })
             .clone()
+    }
+
+    pub fn decal_material(&mut self, texture: &Path, render_device: &RenderDevice, registry: &mut RenderRegistry) -> Option<LitMaterial> {
+        self.decal_materials
+            .entry(texture.to_owned())
+            .or_insert_with(|| match image::open(texture) {
+                Ok(image) => {
+                    let albedo = registry.new_texture_2d(render_device, &image.to_rgba8(), decal_texture());
+                    let params = LitParams::cut_out(Vec4::ONE, 0.9, DECAL_CUTOUT);
+                    Some(LitMaterial::new(params, albedo, render_device, registry))
+                }
+                Err(e) => {
+                    log::warn!("Decal `{}`: {e}", texture.display());
+                    None
+                }
+            })
+            .clone()
+    }
+}
+
+const DECAL_CUTOUT: f32 = 0.5;
+
+fn decal_texture() -> TextureDescriptor {
+    TextureDescriptor {
+        label:         "Decal".to_owned(),
+        format:        Texture::DEFAULT_FORMAT,
+        filter:        FilterMode::Linear,
+        mipmap_filter: FilterMode::Linear,
+        anisotropy:    8,
+        ..Default::default()
     }
 }
 
@@ -298,6 +336,7 @@ impl Module for KebabRenderModule {
         let greyboxes = world.query::<(&Greybox, &GlobalTransform)>()
             .without(GreyboxSpawned::id())
             .without(ModelRef::id())
+            .without(Decal::id())
             .build();
         let rooms = world.query::<(&Room, &GlobalTransform)>().build();
 
@@ -345,7 +384,60 @@ impl Module for KebabRenderModule {
                     entity.add(GreyboxSpawned);
                 });
             });
+
+        let w = world.clone();
+        let decals = world.query::<(&Decal, &GlobalTransform)>()
+            .without(DecalSpawned::id())
+            .build();
+        let walls = world.query::<(&Greybox, &GlobalTransform)>()
+            .without(ModelRef::id())
+            .without(Decal::id())
+            .build();
+
+        world.system_named::<(
+            &RenderSlot,
+            &mut RenderRegistry,
+            &mut ModelCache,
+        )>("Spawn decals")
+            .kind(Render)
+            .each(move |(slot, registry, cache)| {
+                let device = slot.device();
+
+                decals.each_entity(|entity, (decal, placement)| {
+                    entity.add(DecalSpawned);
+                    let Some(material) = cache.decal_material(&decal.texture, device, registry) else {
+                        return;
+                    };
+
+                    let mut best: Option<WallFit> = None;
+                    walls.each_entity(|wall, (greybox, frame)| {
+                        if let Some(fit) = decal_on(decal, placement.matrix(), greybox, frame.matrix())
+                            && best.as_ref().is_none_or(|held| fit.gap < held.fit.gap)
+                        {
+                            best = Some(WallFit { wall: wall.id(), fit });
+                        }
+                    });
+
+                    let piece = match best {
+                        Some(found) => w.entity()
+                            .child_of(found.wall)
+                            .set(MeshHandle::upload(&found.fit.mesh, device, registry))
+                            .add(DecalPiece),
+                        None => w.entity()
+                            .child_of(entity)
+                            .set(MeshHandle::upload(&decal_mesh(decal), device, registry)),
+                    };
+                    piece
+                        .set(Transform::default())
+                        .set(material);
+                });
+            });
     }
+}
+
+struct WallFit {
+    wall: Entity,
+    fit: DecalFit,
 }
 
 pub fn library_of(entity: EntityView<'_>) -> Option<Arc<SurfaceLibrary>> {

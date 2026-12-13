@@ -3,6 +3,7 @@ struct Params {
     roughness: f32,
     specular: f32,
     tile: vec2<f32>,
+    cutout: f32,
 }
 
 const OCCLUSION_FLOOR: f32 = 0.2;
@@ -112,9 +113,13 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
         n = normalize(input.tangent * mapped.x + input.bitangent * mapped.y + surface * mapped.z);
     }
 
-    let albedo = (textureSample(albedo_tex, albedo_sampler, uv) * params.base_color).rgb;
+    let base = textureSample(albedo_tex, albedo_sampler, uv) * params.base_color;
     let roughness = clamp(textureSample(roughness_tex, roughness_sampler, uv).r * params.roughness, 0.05, 1.0);
     let occlusion = mix(OCCLUSION_FLOOR, 1.0, textureSample(occlusion_tex, occlusion_sampler, uv).r);
+    if base.a < params.cutout {
+        discard;
+    }
+    let albedo = base.rgb;
 
     let sun_dir = normalize(light.sun.xyz);
     let sun_color = sun_radiance();

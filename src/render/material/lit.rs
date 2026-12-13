@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use bytemuck::{Pod, Zeroable};
 use flecs_ecs::macros::Component;
-use glam::{Vec2, Vec4};
+use glam::{Vec2, Vec3, Vec4};
 
 use crate::{
     mesh::Vertex,
@@ -27,6 +27,8 @@ pub struct LitParams {
     pub roughness: f32,
     pub specular: f32,
     pub tile: Vec2,
+    pub cutout: f32,
+    pub _padding: Vec3,
 }
 
 impl LitParams {
@@ -36,11 +38,17 @@ impl LitParams {
             roughness: roughness.clamp(0.05, 1.0),
             specular: 0.5,
             tile: Vec2::ZERO,
+            cutout: 0.0,
+            _padding: Vec3::ZERO,
         }
     }
 
     pub fn tiled(base_color: Vec4, roughness: f32, tile: Vec2) -> LitParams {
         LitParams { tile, ..LitParams::new(base_color, roughness) }
+    }
+
+    pub fn cut_out(base_color: Vec4, roughness: f32, cutout: f32) -> LitParams {
+        LitParams { cutout, ..LitParams::new(base_color, roughness) }
     }
 }
 
