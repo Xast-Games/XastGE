@@ -9,7 +9,7 @@ pub mod terrain;
 pub mod tinted;
 
 pub use color::ColorMaterial;
-pub use lit::{LitMaps, LitMaterial, LitParams};
+pub use lit::{BlendedLitMaterial, LitMaps, LitMaterial, LitParams};
 pub use skybox::{SkyParams, SkyboxMaterial};
 pub use terrain::{TerrainMaterial, TerrainTextureError, TerrainTextures};
 pub use tinted::TintedTextureMaterial;
@@ -19,6 +19,7 @@ pub use draw::draw_material;
 
 pub trait Material: ComponentId {
     const LIT: bool = false;
+    const CASTS_SHADOWS: bool = true;
 
     fn shader() -> ShaderModuleDescriptor<'static>;
 
@@ -92,6 +93,7 @@ mod modules {
     crate::material_module!(SkyboxMaterialModule,        SkyboxMaterial,        Vertex);
     crate::material_module!(TintedTextureMaterialModule, TintedTextureMaterial, Vertex);
     crate::material_module!(LitMaterialModule,           LitMaterial,           Vertex);
+    crate::material_module!(BlendedLitMaterialModule,    BlendedLitMaterial,    Vertex);
     crate::material_module!(TerrainMaterialModule,       TerrainMaterial,       TerrainVertex);
 }
 
@@ -141,7 +143,7 @@ mod draw {
                 registry.register_material::<M>(device, if M::LIT { &globals[..] } else { &globals[..1] });
             });
 
-        if M::LIT {
+        if M::LIT && M::CASTS_SHADOWS {
             cast_shadows::<M, V>(world);
         }
 

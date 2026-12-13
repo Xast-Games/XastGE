@@ -14,7 +14,7 @@ use crate::{
     mesh::{Mesh, MeshHandle, SideBand, Vertex},
     render::{
         RenderDevice,
-        material::{LitMaps, LitMaterial, LitMaterialModule, LitParams},
+        material::{BlendedLitMaterial, BlendedLitMaterialModule, LitMaps, LitMaterial, LitMaterialModule, LitParams},
         model::{GltfModelPiece, load_model, spawn_pieces},
         registry::{RenderRegistry, RenderRegistryModule},
         texture::{Texture, TextureDescriptor, TextureHandle},
@@ -90,12 +90,18 @@ struct ModelKey {
     lightmapped: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DecalLook {
+    surface: String,
+    blend: bool,
+}
+
 #[derive(Component, Default)]
 pub struct ModelCache {
     models: HashMap<ModelKey, Option<Arc<[GltfModelPiece]>>>,
     greybox_meshes: HashMap<GreyboxKey, MeshHandle<Vertex>>,
     greybox_materials: HashMap<GreyboxLook, Option<LitMaterial>>,
-    decal_materials: HashMap<PathBuf, Option<LitMaterial>>,
+    decal_materials: HashMap<DecalLook, Option<LitMaterial>>,
 }
 
 impl ModelCache {
@@ -147,19 +153,22 @@ impl ModelCache {
                 }
                 GreyboxLook::Surface(id) => {
                     let surface = library.get(id)?;
-                    surface_material(surface, surface.tile, AddressMode::Repeat, render_device, registry)
+                    let params = LitParams::tiled(Vec4::ONE, 1.0, surface.tile);
+                    surface_material(surface, params, AddressMode::Repeat, AddressMode::Repeat, render_device, registry)
                         .inspect_err(|e| log::warn!("Surface `{id}`: {e}"))
                         .ok()
                 }
                 GreyboxLook::Anchored(id) => {
                     let surface = library.get(id)?;
-                    surface_material(surface, Vec2::new(surface.tile.x, 0.0), AddressMode::Repeat, render_device, registry)
+                    let params = LitParams::tiled(Vec4::ONE, 1.0, Vec2::new(surface.tile.x, 0.0));
+                    surface_material(surface, params, AddressMode::Repeat, AddressMode::Repeat, render_device, registry)
                         .inspect_err(|e| log::warn!("Surface `{id}`: {e}"))
                         .ok()
                 }
                 GreyboxLook::Trim(id) => {
                     let surface = library.get(id)?;
-                    surface_material(surface, Vec2::new(surface.tile.x, 0.0), AddressMode::ClampToEdge, render_device, registry)
+                    let params = LitParams::tiled(Vec4::ONE, 1.0, Vec2::new(surface.tile.x, 0.0));
+                    surface_material(surface, params, AddressMode::Repeat, AddressMode::ClampToEdge, render_device, registry)
                         .inspect_err(|e| log::warn!("Surface `{id}`: {e}"))
                         .ok()
                 }
@@ -167,36 +176,29 @@ impl ModelCache {
             .clone()
     }
 
-    pub fn decal_material(&mut self, texture: &Path, render_device: &RenderDevice, registry: &mut RenderRegistry) -> Option<LitMaterial> {
+    pub fn decal_material(
+        &mut self,
+        decal: &Decal,
+        library: &SurfaceLibrary,
+        render_device: &RenderDevice,
+        registry: &mut RenderRegistry,
+    ) -> Option<LitMaterial> {
+        let id = decal.surface.as_str();
         self.decal_materials
-            .entry(texture.to_owned())
-            .or_insert_with(|| match image::open(texture) {
-                Ok(image) => {
-                    let albedo = registry.new_texture_2d(render_device, &image.to_rgba8(), decal_texture());
-                    let params = LitParams::cut_out(Vec4::ONE, 0.9, DECAL_CUTOUT);
-                    Some(LitMaterial::new(params, albedo, render_device, registry))
-                }
-                Err(e) => {
-                    log::warn!("Decal `{}`: {e}", texture.display());
-                    None
-                }
+            .entry(DecalLook { surface: id.to_owned(), blend: decal.blend })
+            .or_insert_with(|| {
+                let surface = library.get(id)?;
+                let cutout = if decal.blend { 0.0 } else { DECAL_CUTOUT };
+                let params = LitParams::cut_out(Vec4::ONE, 1.0, cutout);
+                surface_material(surface, params, AddressMode::ClampToEdge, AddressMode::ClampToEdge, render_device, registry)
+                    .inspect_err(|e| log::warn!("Decal surface `{id}`: {e}"))
+                    .ok()
             })
             .clone()
     }
 }
 
 const DECAL_CUTOUT: f32 = 0.5;
-
-fn decal_texture() -> TextureDescriptor {
-    TextureDescriptor {
-        label:         "Decal".to_owned(),
-        format:        Texture::DEFAULT_FORMAT,
-        filter:        FilterMode::Linear,
-        mipmap_filter: FilterMode::Linear,
-        anisotropy:    8,
-        ..Default::default()
-    }
-}
 
 pub fn srgb_to_linear(color: Vec4) -> Vec4 {
     let channel = |c: f32| {
@@ -325,6 +327,7 @@ impl Module for KebabRenderModule {
         world.import::<TransformModule>();
         world.import::<RenderRegistryModule>();
         world.import::<LitMaterialModule>();
+        world.import::<BlendedLitMaterialModule>();
 
         world.component::<ModelCache>().add_trait::<flecs::Singleton>();
         world.set(ModelCache::default());
@@ -405,7 +408,8 @@ impl Module for KebabRenderModule {
 
                 decals.each_entity(|entity, (decal, placement)| {
                     entity.add(DecalSpawned);
-                    let Some(material) = cache.decal_material(&decal.texture, device, registry) else {
+                    let library = library_of(entity).unwrap_or_default();
+                    let Some(material) = cache.decal_material(decal, &library, device, registry) else {
                         return;
                     };
 
@@ -427,9 +431,12 @@ impl Module for KebabRenderModule {
                             .child_of(entity)
                             .set(MeshHandle::upload(&decal_mesh(decal), device, registry)),
                     };
-                    piece
-                        .set(Transform::default())
-                        .set(material);
+                    piece.set(Transform::default());
+                    if decal.blend {
+                        piece.set(BlendedLitMaterial { lit: material });
+                    } else {
+                        piece.set(material);
+                    }
                 });
             });
     }
@@ -453,7 +460,8 @@ pub fn library_of(entity: EntityView<'_>) -> Option<Arc<SurfaceLibrary>> {
 
 fn surface_material(
     surface: &Surface,
-    tile: Vec2,
+    params: LitParams,
+    columns: AddressMode,
     rows: AddressMode,
     render_device: &RenderDevice,
     registry: &mut RenderRegistry,
@@ -462,7 +470,7 @@ fn surface_material(
         let image = image::open(path)
             .map_err(|e| format!("cannot load `{}`: {e}", path.display()))?
             .to_rgba8();
-        Ok(registry.new_texture_2d(render_device, &image, surface_texture(format, rows)))
+        Ok(registry.new_texture_2d(render_device, &image, surface_texture(format, columns, rows)))
     };
 
     let albedo = load(&surface.color, Texture::DEFAULT_FORMAT)?;
@@ -477,17 +485,16 @@ fn surface_material(
         roughness: roughness.unwrap_or(plain.roughness),
         occlusion: occlusion.unwrap_or(plain.occlusion),
     };
-    let params = LitParams::tiled(Vec4::ONE, 1.0, tile);
     Ok(LitMaterial::with_maps(params, maps, render_device, registry))
 }
 
-fn surface_texture(format: TextureFormat, rows: AddressMode) -> TextureDescriptor {
+fn surface_texture(format: TextureFormat, columns: AddressMode, rows: AddressMode) -> TextureDescriptor {
     TextureDescriptor {
         label:          "Surface".to_owned(),
         format,
         filter:         FilterMode::Linear,
         mipmap_filter:  FilterMode::Linear,
-        address_mode_u: AddressMode::Repeat,
+        address_mode_u: columns,
         address_mode_v: rows,
         anisotropy:     8,
         ..Default::default()

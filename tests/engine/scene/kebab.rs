@@ -320,29 +320,42 @@ fn models_get_lightmaps_only_when_asked() {
 }
 
 #[test]
-fn decals_read_their_texture_and_size() {
-    let poster = json!({ "id": "decal", "params": { "texture": "posters/cat.png", "width": 0.6, "height": 0.9 } });
-    let blank = json!({ "id": "decal", "params": { "texture": "", "width": 1.0, "height": 1.0 } });
-    let flat = json!({ "id": "decal", "params": { "texture": "posters/cat.png", "width": 1.0, "height": 0.0 } });
-    let scene = scene(
-        json!([0, 1, 2]),
-        json!([node("poster", [0.0; 3], json!([poster])), node("blank", [0.0; 3], json!([blank])), node("flat", [0.0; 3], json!([flat]))]),
-    );
+fn decals_read_their_surface_size_and_blend() {
+    let dir = scratch("decals");
+    std::fs::write(dir.join("kebab-project.json"), "{}").expect("project file");
+    let surfaces = json!({ "version": 1, "surfaces": [{ "id": "cat", "tile": [1.0, 1.0], "color": "posters/cat.png" }] });
+    std::fs::write(dir.join("surfaces.json"), surfaces.to_string()).expect("surfaces file");
+
+    let decal = |surface: &str, width: f32, height: f32| {
+        json!({ "id": "decal", "params": { "surface": surface, "width": width, "height": height } })
+    };
+    let glass = json!({ "id": "decal", "params": { "surface": "cat", "width": 1.0, "height": 1.0, "blend": true } });
+    let nodes = json!([
+        node("poster", [0.0; 3], json!([decal("cat", 0.6, 0.9)])),
+        node("glass", [0.0; 3], json!([glass])),
+        node("blank", [0.0; 3], json!([decal("", 1.0, 1.0)])),
+        node("stray", [0.0; 3], json!([decal("dog", 1.0, 1.0)])),
+        node("flat", [0.0; 3], json!([decal("cat", 1.0, 0.0)])),
+    ]);
+    let scene = KebabScene::parse(&document(json!([0, 1, 2, 3, 4]), nodes), dir.join("room.gltf")).expect("scene parses");
     let world = world();
     let report = spawn_scene(&world, &scene, Transform::default());
 
-    let decal = world.entity_from_id(report.entities[0]).cloned::<&Decal>();
-    assert!(decal.texture.ends_with("posters/cat.png"), "{}", decal.texture.display());
-    assert_eq!((decal.width, decal.height), (0.6, 0.9));
-    assert!(report.issues.iter().any(|issue| issue.node == "blank" && issue.message.contains("texture")));
+    let poster = world.entity_from_id(report.entities[0]).cloned::<&Decal>();
+    let glass = world.entity_from_id(report.entities[1]).cloned::<&Decal>();
+    assert_eq!(poster, Decal { surface: "cat".to_owned(), width: 0.6, height: 0.9, blend: false });
+    assert!(glass.blend);
+    assert!(report.issues.iter().any(|issue| issue.node == "blank" && issue.message.contains("no surface")));
+    assert!(report.issues.iter().any(|issue| issue.node == "stray" && issue.message.contains("`dog`")));
     assert!(report.issues.iter().any(|issue| issue.node == "flat" && issue.message.contains("positive")));
 }
 
 fn poster() -> Decal {
     Decal {
-        texture: PathBuf::from("posters/cat.png"),
+        surface: "cat".to_owned(),
         width:   0.6,
         height:  0.9,
+        blend:   false,
     }
 }
 

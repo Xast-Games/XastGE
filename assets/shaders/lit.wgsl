@@ -91,6 +91,28 @@ fn local_light(index: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo:
     return radiance * n_dot_l * (albedo + vec3<f32>(blinn(n, l, v, roughness)));
 }
 
+struct Frame {
+    tangent: vec3<f32>,
+    bitangent: vec3<f32>,
+}
+
+fn uv_frame(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> Frame {
+    let dp1 = dpdx(p);
+    let dp2 = dpdy(p);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let across1 = cross(n, dp1);
+    let across2 = cross(dp2, n);
+    let t = across2 * duv1.x + across1 * duv2.x;
+    let b = across2 * duv1.y + across1 * duv2.y;
+    let size = max(dot(t, t), dot(b, b));
+    if size < 1e-20 {
+        return Frame(vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    let scale = inverseSqrt(size);
+    return Frame(t * scale, -b * scale);
+}
+
 @fragment
 fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let world = input.world;
@@ -107,11 +129,12 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
         }
     }
 
-    var n = surface;
+    var frame = uv_frame(surface, world, uv);
     if tiled {
-        let mapped = textureSample(normal_tex, normal_sampler, uv).xyz * 2.0 - 1.0;
-        n = normalize(input.tangent * mapped.x + input.bitangent * mapped.y + surface * mapped.z);
+        frame = Frame(input.tangent, input.bitangent);
     }
+    let mapped = textureSample(normal_tex, normal_sampler, uv).xyz * 2.0 - 1.0;
+    let n = normalize(frame.tangent * mapped.x + frame.bitangent * mapped.y + surface * mapped.z);
 
     let base = textureSample(albedo_tex, albedo_sampler, uv) * params.base_color;
     let roughness = clamp(textureSample(roughness_tex, roughness_sampler, uv).r * params.roughness, 0.05, 1.0);
@@ -140,5 +163,5 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
         color = color + local_light(i, world, n, v, albedo, roughness);
     }
 
-    return vec4<f32>(apply_fog(color, world), 1.0);
+    return vec4<f32>(apply_fog(color, world), base.a);
 }

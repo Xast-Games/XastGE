@@ -43,9 +43,12 @@ struct ModelParams {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct DecalParams {
-    texture: String,
+    #[serde(default)]
+    surface: String,
     width: f32,
     height: f32,
+    #[serde(default)]
+    blend: bool,
 }
 
 #[derive(Component, Debug, Clone, PartialEq)]
@@ -73,9 +76,10 @@ pub struct ModelRef {
 
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct Decal {
-    pub texture: PathBuf,
+    pub surface: String,
     pub width: f32,
     pub height: f32,
+    pub blend: bool,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -108,16 +112,20 @@ pub(crate) fn register(archetypes: &mut Archetypes) {
         })
         .handler(DECAL, |context, entity, instance| {
             let decal = instance.params::<DecalParams>()?;
-            if decal.texture.is_empty() {
-                return Err(ArchetypeError::Invalid("decal has no texture".to_owned()));
+            if decal.surface.is_empty() {
+                return Err(ArchetypeError::Invalid("decal has no surface".to_owned()));
+            }
+            if context.surfaces.get(&decal.surface).is_none() {
+                return Err(ArchetypeError::Invalid(format!("decal surface `{}` is unknown", decal.surface)));
             }
             if !(decal.width > 0.0 && decal.height > 0.0) {
                 return Err(ArchetypeError::Invalid(format!("decal is {} x {}, both sides must be positive", decal.width, decal.height)));
             }
             entity.set(Decal {
-                texture: context.path(&decal.texture),
+                surface: decal.surface,
                 width:   decal.width,
                 height:  decal.height,
+                blend:   decal.blend,
             });
             Ok(())
         })

@@ -169,6 +169,44 @@ impl Material for LitMaterial {
     }
 }
 
+#[derive(Debug, Clone, Component)]
+pub struct BlendedLitMaterial {
+    pub lit: LitMaterial,
+}
+
+impl Material for BlendedLitMaterial {
+    const LIT: bool = true;
+    const CASTS_SHADOWS: bool = false;
+
+    fn shader() -> ShaderModuleDescriptor<'static> {
+        LitMaterial::shader()
+    }
+
+    fn vertex_layout() -> Option<VertexBufferLayout<'static>> {
+        LitMaterial::vertex_layout()
+    }
+
+    fn shader_resource_layout(render_device: &RenderDevice) -> ShaderResourceLayout {
+        LitMaterial::shader_resource_layout(render_device)
+    }
+
+    fn shader_resource(&self, render_device: &RenderDevice, registry: &RenderRegistry) -> &ShaderResource {
+        self.lit.shader_resource(render_device, registry)
+    }
+
+    fn blend_state() -> BlendState {
+        BlendState::ALPHA_BLENDING
+    }
+
+    fn depth_write_enabled() -> bool {
+        false
+    }
+
+    fn cull_mode() -> Option<Face> {
+        None
+    }
+}
+
 fn map(format: TextureFormat) -> TextureResourceDescriptor {
     TextureResourceDescriptor {
         usage:                TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
