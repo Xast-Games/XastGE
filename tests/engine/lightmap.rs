@@ -560,6 +560,32 @@ fn model_triangles_cover_their_texels() {
 }
 
 #[test]
+fn smooth_models_bake_smooth_normals() {
+    let mut dome = floor_quad(1.0);
+    for vertex in &mut dome.mesh.vertices {
+        vertex.normal = Vec3::new(vertex.position.x, 2.0, vertex.position.z).normalize();
+    }
+    let receiver = MeshReceiver {
+        key:       "scene.gltf/pillow#0".to_owned(),
+        matrix:    Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+        unwrapped: Arc::new(dome),
+    };
+    let chart = receiver.chart(UVec2::splat(10));
+
+    let corner = chart.surfel(glam::IVec2::ZERO).expect("The corner texel is covered");
+    assert!(corner.normal.x < -0.1 && corner.normal.z < -0.1, "{}", corner.normal);
+    let centre = chart.surfel(glam::IVec2::new(4, 5)).expect("The centre texel is covered");
+    assert!(centre.normal.y > 0.99, "{}", centre.normal);
+    assert!(centre.point.y > 1.01, "{}", centre.point);
+    for y in 0..10 {
+        for x in 0..10 {
+            let surfel = chart.surfel(glam::IVec2::new(x, y)).expect("The dome covers its chart");
+            assert!(surfel.point.y >= 1.0 - 1e-5);
+        }
+    }
+}
+
+#[test]
 fn uncovered_texels_stay_empty() {
     let mut quad = floor_quad(1.0);
     for vertex in &mut quad.mesh.vertices {

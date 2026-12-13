@@ -123,12 +123,13 @@ impl MeshReceiver {
             let [a, b, c] = [corners[0], corners[1], corners[2]].map(|i| mesh.vertices[i as usize]);
             let [ta, tb, tc] = [a, b, c].map(|vertex| vertex.lightmap * scale);
             let [pa, pb, pc] = [a, b, c].map(|vertex| self.matrix.transform_point3(vertex.position));
+            let [na, nb, nc] = [a, b, c].map(|vertex| normals.transform_vector3(vertex.normal).normalize_or_zero());
             let area = (tb - ta).perp_dot(tc - ta);
             let mut normal = (pb - pa).cross(pc - pa).normalize_or_zero();
             if area.abs() < 1e-8 || normal == Vec3::ZERO {
                 continue;
             }
-            if normal.dot(normals.transform_vector3(a.normal + b.normal + c.normal)) < 0.0 {
+            if normal.dot(na + nb + nc) < 0.0 {
                 normal = -normal;
             }
 
@@ -145,9 +146,11 @@ impl MeshReceiver {
                     }
                     let slot = &mut surfels[(y * size.x + x) as usize];
                     if slot.is_none() {
+                        let weights = [wa, wb, wc];
+                        let smooth = (na * wa + nb * wb + nc * wc).normalize_or_zero();
                         *slot = Some(Surfel {
-                            point: pa * wa + pb * wb + pc * wc,
-                            normal,
+                            point:  lift(pa * wa + pb * wb + pc * wc, [pa, pb, pc], [na, nb, nc], weights),
+                            normal: if smooth.dot(normal) > 0.0 { smooth } else { normal },
                         });
                     }
                 }
@@ -159,6 +162,15 @@ impl MeshReceiver {
             shape: ChartShape::Mesh(surfels),
         }
     }
+}
+
+fn lift(point: Vec3, corners: [Vec3; 3], normals: [Vec3; 3], weights: [f32; 3]) -> Vec3 {
+    let mut lifted = point;
+    for i in 0..3 {
+        let depth = (point - corners[i]).dot(normals[i]).min(0.0);
+        lifted -= normals[i] * depth * weights[i].max(0.0);
+    }
+    lifted
 }
 
 #[derive(Debug, Clone)]
