@@ -5,26 +5,28 @@ use std::{
 };
 
 use glam::{UVec2, Vec3, Vec4};
-use image::{Rgb, codecs::hdr::HdrEncoder};
+use image::{Rgb, RgbaImage, codecs::hdr::HdrEncoder};
 use serde::{Deserialize, Serialize};
 
 use crate::render::lighting::{LIGHTMAP_FACES, LightmapFace};
 
 use super::bake::Baked;
 
-pub const LIGHTMAP_VERSION: u32 = 1;
+pub const LIGHTMAP_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LightmapFiles {
     pub image: PathBuf,
+    pub directions: PathBuf,
     pub manifest: PathBuf,
 }
 
 impl LightmapFiles {
     pub fn beside(scene: &Path) -> LightmapFiles {
         LightmapFiles {
-            image:    scene.with_extension("lightmap.hdr"),
-            manifest: scene.with_extension("lightmap.json"),
+            image:      scene.with_extension("lightmap.hdr"),
+            directions: scene.with_extension("lightmap.dir.png"),
+            manifest:   scene.with_extension("lightmap.json"),
         }
     }
 }
@@ -50,6 +52,10 @@ pub fn save(files: &LightmapFiles, baked: &Baked, texel: f32) -> Result<(), Stri
     HdrEncoder::new(BufWriter::new(image))
         .encode(&pixels, baked.size.x as usize, baked.size.y as usize)
         .map_err(|e| format!("Cannot write `{}`: {e}", files.image.display()))?;
+    RgbaImage::from_raw(baked.size.x, baked.size.y, encode_directions(&baked.directions))
+        .ok_or_else(|| "Lightmap directions do not match the lightmap size".to_owned())?
+        .save(&files.directions)
+        .map_err(|e| format!("Cannot write `{}`: {e}", files.directions.display()))?;
 
     let manifest = Manifest {
         version:     LIGHTMAP_VERSION,
@@ -85,6 +91,12 @@ pub fn load(files: &LightmapFiles) -> Result<Option<Baked>, String> {
     if UVec2::new(image.width(), image.height()) != manifest.size {
         return Err(format!("`{}` does not match its manifest size", files.image.display()));
     }
+    let directions = image::open(&files.directions)
+        .map_err(|e| format!("Cannot load `{}`: {e}", files.directions.display()))?
+        .to_rgba8();
+    if UVec2::new(directions.width(), directions.height()) != manifest.size {
+        return Err(format!("`{}` does not match its manifest size", files.directions.display()));
+    }
 
     let mut keys = Vec::with_capacity(manifest.instances.len());
     let mut faces = Vec::with_capacity(manifest.instances.len() * LIGHTMAP_FACES);
@@ -99,10 +111,23 @@ pub fn load(files: &LightmapFiles) -> Result<Option<Baked>, String> {
     Ok(Some(Baked {
         size:        manifest.size,
         texels:      image.pixels().map(|pixel| Vec3::from_array(pixel.0)).collect(),
+        directions:  directions.pixels().map(|pixel| decode_direction(pixel.0)).collect(),
         keys,
         faces,
         fingerprint: u64::from_str_radix(&manifest.fingerprint, 16).unwrap_or_default(),
     }))
+}
+
+pub fn encode_directions(directions: &[Vec3]) -> Vec<u8> {
+    let channel = |value: f32| ((value.clamp(-1.0, 1.0) * 0.5 + 0.5) * 255.0).round() as u8;
+    directions
+        .iter()
+        .flat_map(|direction| [channel(direction.x), channel(direction.y), channel(direction.z), 255])
+        .collect()
+}
+
+fn decode_direction(pixel: [u8; 4]) -> Vec3 {
+    Vec3::new(pixel[0] as f32, pixel[1] as f32, pixel[2] as f32) / 255.0 * 2.0 - 1.0
 }
 
 pub fn fingerprint(parts: impl IntoIterator<Item = u32>) -> u64 {

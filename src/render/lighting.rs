@@ -28,6 +28,7 @@ pub const SHADOW_REACH: f32 = 4000.0;
 pub const SKY_VIEW_SIZE: UVec2 = UVec2::new(192, 108);
 pub const SKY_VIEW_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 pub const LIGHTMAP_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+pub const LIGHTMAP_DIRECTION_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 pub const LIGHTMAP_FACES: usize = 6;
 pub const NO_LIGHTMAP: u32 = u32::MAX;
 
@@ -302,6 +303,7 @@ pub struct Lighting {
     shadow_layers: [Texture; SHADOW_CASCADES],
     sky_view: Texture,
     lightmap: Texture,
+    lightmap_directions: Texture,
     sun: BufferHandle,
     lights: BufferHandle,
     environment: BufferHandle,
@@ -343,9 +345,17 @@ impl Lighting {
             BufferUsages::UNIFORM | BufferUsages::STORAGE | BufferUsages::COPY_SRC,
         );
         let lightmap = Lighting::lightmap_texture(render_device, UVec2::ONE);
+        let lightmap_directions = Lighting::lightmap_direction_texture(render_device, UVec2::ONE);
+        lightmap_directions.write_bytes(render_device, &[128, 128, 128, 255], 4);
         let lightmap_faces = registry.new_buffer::<LightmapFace>(render_device, 1, BufferUsages::STORAGE);
 
-        let resource = Lighting::resource_of(render_device, registry, [sun, lights, environment, lightmap_faces], &sky_view, &lightmap);
+        let resource = Lighting::resource_of(
+            render_device,
+            registry,
+            [sun, lights, environment, lightmap_faces],
+            &sky_view,
+            [&lightmap, &lightmap_directions],
+        );
         let shadow_resource = ShaderResource::builder()
             .with_texture(&shadow_map, TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER)
             .build(render_device, &Lighting::shadow_layout(render_device));
@@ -354,6 +364,7 @@ impl Lighting {
             shadow_layers,
             sky_view,
             lightmap,
+            lightmap_directions,
             sun,
             lights,
             environment,
@@ -392,6 +403,14 @@ impl Lighting {
                 visibility:  ShaderStages::VERTEX,
                 buffer_type: BufferBindingType::Storage { read_only: true },
             })
+            .with_texture(&TextureResourceDescriptor {
+                usage:                TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
+                sample_type:          Some(TextureSampleType::Float { filterable: true }),
+                sampler_binding_type: Some(SamplerBindingType::Filtering),
+                dimension:            TextureDimension::D2,
+                view_dimension:       TextureViewDimension::D2,
+                format:               LIGHTMAP_DIRECTION_FORMAT,
+            })
             .build(render_device)
     }
 
@@ -405,13 +424,24 @@ impl Lighting {
         })
     }
 
+    pub fn lightmap_direction_texture(render_device: &RenderDevice, size: UVec2) -> Texture {
+        Texture::new(render_device, TextureDescriptor {
+            width:  size.x,
+            height: size.y,
+            format: LIGHTMAP_DIRECTION_FORMAT,
+            label:  "Lightmap directions".to_owned(),
+            ..Default::default()
+        })
+    }
+
     fn resource_of(
         render_device: &RenderDevice,
         registry: &RenderRegistry,
         buffers: [BufferHandle; 4],
         sky_view: &Texture,
-        lightmap: &Texture,
+        lightmaps: [&Texture; 2],
     ) -> ShaderResource {
+        let [lightmap, directions] = lightmaps;
         let [sun, lights, environment, faces] = buffers.map(|handle| registry.get_buffer(handle).expect("Lighting owns its buffers"));
         let sampled = TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER;
         ShaderResource::builder()
@@ -421,10 +451,18 @@ impl Lighting {
             .with_texture(sky_view, sampled)
             .with_texture(lightmap, sampled)
             .with_buffer(faces)
+            .with_texture(directions, sampled)
             .build(render_device, &Lighting::layout(render_device))
     }
 
-    pub fn set_lightmap(&mut self, render_device: &RenderDevice, registry: &mut RenderRegistry, lightmap: Texture, faces: &[LightmapFace]) {
+    pub fn set_lightmap(
+        &mut self,
+        render_device: &RenderDevice,
+        registry: &mut RenderRegistry,
+        lightmap: Texture,
+        directions: Texture,
+        faces: &[LightmapFace],
+    ) {
         let zero = [LightmapFace::zeroed()];
         let faces = if faces.is_empty() { &zero[..] } else { faces };
         let buffer = registry.new_buffer::<LightmapFace>(render_device, faces.len(), BufferUsages::STORAGE);
@@ -436,12 +474,13 @@ impl Lighting {
         registry.remove_buffer(self.lightmap_faces);
         self.lightmap_faces = buffer;
         self.lightmap = lightmap;
+        self.lightmap_directions = directions;
         self.resource = Lighting::resource_of(
             render_device,
             registry,
             [self.sun, self.lights, self.environment, self.lightmap_faces],
             &self.sky_view,
-            &self.lightmap,
+            [&self.lightmap, &self.lightmap_directions],
         );
     }
 

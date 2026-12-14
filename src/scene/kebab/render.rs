@@ -477,6 +477,7 @@ fn surface_material(
     let normal = surface.normal.as_deref().map(|path| load(path, TextureFormat::Rgba8Unorm)).transpose()?;
     let roughness = surface.roughness.as_deref().map(|path| load(path, TextureFormat::Rgba8Unorm)).transpose()?;
     let occlusion = surface.occlusion.as_deref().map(|path| load(path, TextureFormat::Rgba8Unorm)).transpose()?;
+    let height = surface.height.as_deref().map(|path| load(path, TextureFormat::Rgba8Unorm)).transpose()?;
 
     let plain = LitMaps::plain(albedo, render_device, registry);
     let maps = LitMaps {
@@ -484,8 +485,10 @@ fn surface_material(
         normal:    normal.unwrap_or(plain.normal),
         roughness: roughness.unwrap_or(plain.roughness),
         occlusion: occlusion.unwrap_or(plain.occlusion),
+        height:    height.unwrap_or(plain.height),
     };
-    Ok(LitMaterial::with_maps(params, maps, render_device, registry))
+    let depth = if height.is_some() { surface.depth } else { 0.0 };
+    Ok(LitMaterial::with_maps(LitParams { depth, ..params }, maps, render_device, registry))
 }
 
 fn surface_texture(format: TextureFormat, columns: AddressMode, rows: AddressMode) -> TextureDescriptor {

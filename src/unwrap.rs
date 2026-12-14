@@ -10,7 +10,7 @@ use glam::{UVec2, Vec2, Vec3};
 
 use crate::mesh::{Mesh, Vertex};
 
-pub const UNWRAP_TEXELS_PER_METRE: f32 = 10.0;
+pub const UNWRAP_TEXELS_PER_METRE: f32 = 40.0;
 pub const UNWRAP_PADDING: u32 = 2;
 
 #[derive(Debug, Clone)]

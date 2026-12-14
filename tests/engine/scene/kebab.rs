@@ -857,6 +857,22 @@ fn surface_library_resolves_paths_under_the_asset_root() {
 }
 
 #[test]
+fn surfaces_read_their_relief() {
+    let text = r#"{ "version": 1, "surfaces": [
+        { "id": "brick", "tile": [1.0, 1.0], "color": "brick/color.png", "height": "brick/height.png", "depth": 0.03 },
+        { "id": "tiles", "tile": [1.0, 1.0], "color": "tiles/color.png", "height": "tiles/height.png" },
+        { "id": "paint", "tile": [1.0, 1.0], "color": "paint/color.png" }
+    ] }"#;
+    let library = SurfaceLibrary::parse(text, std::path::Path::new("assets")).expect("surfaces parse");
+    let surface = |id: &str| library.get(id).expect("listed").clone();
+
+    assert_eq!(surface("brick").height, Some(PathBuf::from("assets/brick/height.png")));
+    assert_eq!(surface("brick").depth, 0.03);
+    assert_eq!(surface("tiles").depth, SURFACE_DEPTH);
+    assert_eq!(surface("paint").height, None);
+}
+
+#[test]
 fn greybox_surfaces_and_faces_are_read() {
     let mut node = kebab("a", json!([]));
     node["extras"]["kebab"]["greybox"] = json!({ "shape": "box", "surface": "brick", "faces": { "+z": "plaster", "-x": "" } });

@@ -27,7 +27,11 @@ pub struct Surface {
     pub normal: Option<PathBuf>,
     pub roughness: Option<PathBuf>,
     pub occlusion: Option<PathBuf>,
+    pub height: Option<PathBuf>,
+    pub depth: f32,
 }
+
+pub const SURFACE_DEPTH: f32 = 0.02;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SurfaceLibrary {
@@ -64,6 +68,8 @@ impl SurfaceLibrary {
                     normal:    entry.normal.as_deref().map(resolve),
                     roughness: entry.roughness.as_deref().map(resolve),
                     occlusion: entry.occlusion.as_deref().map(resolve),
+                    height:    entry.height.as_deref().map(resolve),
+                    depth:     entry.depth.max(0.0),
                     id:        entry.id,
                 };
                 (surface.id.clone(), surface)
@@ -267,6 +273,13 @@ struct SurfaceEntry {
     normal: Option<String>,
     roughness: Option<String>,
     occlusion: Option<String>,
+    height: Option<String>,
+    #[serde(default = "surface_depth")]
+    depth: f32,
+}
+
+fn surface_depth() -> f32 {
+    SURFACE_DEPTH
 }
 
 fn here() -> String {

@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use bytemuck::{Pod, Zeroable};
 use flecs_ecs::macros::Component;
-use glam::{Vec2, Vec3, Vec4};
+use glam::{Vec2, Vec4};
 
 use crate::{
     mesh::Vertex,
@@ -28,7 +28,8 @@ pub struct LitParams {
     pub specular: f32,
     pub tile: Vec2,
     pub cutout: f32,
-    pub _padding: Vec3,
+    pub depth: f32,
+    pub _padding: Vec2,
 }
 
 impl LitParams {
@@ -39,7 +40,8 @@ impl LitParams {
             specular: 0.5,
             tile: Vec2::ZERO,
             cutout: 0.0,
-            _padding: Vec3::ZERO,
+            depth: 0.0,
+            _padding: Vec2::ZERO,
         }
     }
 
@@ -64,6 +66,7 @@ pub struct LitMaps {
     pub normal: TextureHandle,
     pub roughness: TextureHandle,
     pub occlusion: TextureHandle,
+    pub height: TextureHandle,
 }
 
 impl LitMaps {
@@ -74,6 +77,7 @@ impl LitMaps {
             normal:    registry.flat_normal_texture(render_device),
             roughness: white,
             occlusion: white,
+            height:    white,
         }
     }
 }
@@ -144,6 +148,7 @@ impl Material for LitMaterial {
             .with_texture(&map(TextureFormat::Rgba8Unorm))
             .with_texture(&map(TextureFormat::Rgba8Unorm))
             .with_texture(&map(TextureFormat::Rgba8Unorm))
+            .with_texture(&map(TextureFormat::Rgba8Unorm))
             .build(render_device)
     }
 
@@ -156,6 +161,7 @@ impl Material for LitMaterial {
                 .with_texture(registry.get_texture(self.maps.normal).unwrap(), usage)
                 .with_texture(registry.get_texture(self.maps.roughness).unwrap(), usage)
                 .with_texture(registry.get_texture(self.maps.occlusion).unwrap(), usage)
+                .with_texture(registry.get_texture(self.maps.height).unwrap(), usage)
                 .build(render_device, &Self::shader_resource_layout(render_device))
         })
     }

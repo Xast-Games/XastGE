@@ -32,6 +32,8 @@ const MAX_SLOPE: f32 = 4.0;
 @group(2) @binding(5) var lightmap: texture_2d<f32>;
 @group(2) @binding(6) var lightmap_sampler: sampler;
 @group(2) @binding(7) var<storage, read> lightmap_faces: array<LightmapFace>;
+@group(2) @binding(8) var lightmap_directions: texture_2d<f32>;
+@group(2) @binding(9) var lightmap_directions_sampler: sampler;
 @group(3) @binding(0) var shadow_maps: texture_depth_2d_array;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
 
@@ -151,6 +153,9 @@ fn sun_radiance() -> vec3<f32> {
     return light.color.rgb * light.sun.w * environment.sun.rgb;
 }
 
+const BENT_FLOOR: f32 = 0.05;
+const BENT_LIMIT: f32 = 4.0;
+
 fn ambient_light(n: vec3<f32>, occlusion: f32) -> vec3<f32> {
     return mix(environment.ground.rgb, environment.sky.rgb, n.y * 0.5 + 0.5) * lights.ambient.x * occlusion;
 }
@@ -177,11 +182,21 @@ fn lightmap_uv(position: vec3<f32>, normal: vec3<f32>, unwrapped: vec2<f32>) -> 
     return vec2<f32>(dot(position, best.u.xyz) + best.u.w, dot(position, best.v.xyz) + best.v.w);
 }
 
-fn indirect_light(n: vec3<f32>, occlusion: f32, uv: vec2<f32>) -> vec3<f32> {
-    if uv.x < 0.0 {
-        return ambient_light(n, occlusion);
-    }
-    return textureSampleLevel(lightmap, lightmap_sampler, uv, 0.0).rgb * lights.ambient.x * occlusion;
+struct Baked {
+    light: vec3<f32>,
+    toward: vec3<f32>,
+}
+
+fn baked_light(uv: vec2<f32>) -> Baked {
+    let light = textureSampleLevel(lightmap, lightmap_sampler, uv, 0.0).rgb * lights.ambient.x;
+    let toward = textureSampleLevel(lightmap_directions, lightmap_directions_sampler, uv, 0.0).xyz * 2.0 - 1.0;
+    return Baked(light, toward);
+}
+
+fn bent_light(baked: Baked, n: vec3<f32>, surface: vec3<f32>) -> vec3<f32> {
+    let shaded = dot(n, baked.toward) * 0.5 + 0.5;
+    let level = dot(surface, baked.toward) * 0.5 + 0.5;
+    return baked.light * clamp(shaded / max(level, BENT_FLOOR), 0.0, BENT_LIMIT);
 }
 
 fn fog_amount(world: vec3<f32>) -> f32 {

@@ -182,6 +182,7 @@ impl<'a> Surface<'a> {
         let level = value(own).radiance.dot(LUMINANCE);
         let mut radiance = Vec3::ZERO;
         let mut variance = 0.0;
+        let mut direction = Vec3::ZERO;
         let mut weight = 0.0;
         for dy in -2..=2_i32 {
             for dx in -2..=2_i32 {
@@ -197,17 +198,19 @@ impl<'a> Surface<'a> {
                 let w = KERNEL[dx.unsigned_abs() as usize] * KERNEL[dy.unsigned_abs() as usize] * edge;
                 radiance += sample.radiance * w;
                 variance += sample.variance * w * w;
+                direction += sample.direction * w;
                 weight += w;
             }
         }
         Gathered {
-            radiance: radiance / weight,
-            variance: variance / (weight * weight),
+            radiance:  radiance / weight,
+            variance:  variance / (weight * weight),
+            direction: direction / weight,
         }
     }
 }
 
-pub fn denoise(charts: &[Chart], texels: Vec<Vec<Gathered>>, cell: f32, tracer: &Tracer) -> Vec<Vec<Vec3>> {
+pub fn denoise(charts: &[Chart], texels: Vec<Vec<Gathered>>, cell: f32, tracer: &Tracer) -> Vec<Vec<Gathered>> {
     let surface = Surface::new(charts, cell);
     let mut current = texels;
     for step in STEPS {
@@ -222,9 +225,6 @@ pub fn denoise(charts: &[Chart], texels: Vec<Vec<Gathered>>, cell: f32, tracer: 
             .collect();
     }
     current
-        .into_iter()
-        .map(|chart| chart.into_iter().map(|texel| texel.radiance).collect())
-        .collect()
 }
 
 fn cell_of(point: Vec3, cell: f32) -> IVec3 {

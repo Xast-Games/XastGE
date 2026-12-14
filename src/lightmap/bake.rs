@@ -56,6 +56,23 @@ impl SunLight {
 pub struct Gathered {
     pub radiance: Vec3,
     pub variance: f32,
+    pub direction: Vec3,
+}
+
+impl Gathered {
+    pub fn toward(&self) -> Vec3 {
+        let level = self.radiance.dot(LUMINANCE);
+        if level <= 1e-6 {
+            return Vec3::ZERO;
+        }
+        (self.direction / level).clamp_length_max(1.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Incoming {
+    light: Vec3,
+    direction: Vec3,
 }
 
 impl Add for Gathered {
@@ -63,8 +80,9 @@ impl Add for Gathered {
 
     fn add(self, other: Gathered) -> Gathered {
         Gathered {
-            radiance: self.radiance + other.radiance,
-            variance: self.variance + other.variance,
+            radiance:  self.radiance + other.radiance,
+            variance:  self.variance + other.variance,
+            direction: self.direction + other.direction,
         }
     }
 }
@@ -74,8 +92,9 @@ impl Div<f32> for Gathered {
 
     fn div(self, count: f32) -> Gathered {
         Gathered {
-            radiance: self.radiance / count,
-            variance: self.variance / count,
+            radiance:  self.radiance / count,
+            variance:  self.variance / count,
+            direction: self.direction / count,
         }
     }
 }
@@ -194,6 +213,7 @@ pub struct BakeScene {
 pub struct Baked {
     pub size: UVec2,
     pub texels: Vec<Vec3>,
+    pub directions: Vec<Vec3>,
     pub keys: Vec<String>,
     pub faces: Vec<LightmapFace>,
     pub fingerprint: u64,
@@ -270,14 +290,18 @@ impl Tracer {
 
         let mut sum = Vec3::ZERO;
         let mut squares = 0.0;
+        let mut direction = Vec3::ZERO;
         let mut back = 0;
         for i in 0..samples {
             let xi = (hammersley(i, samples) + rotation).fract();
-            match self.path(origin, cosine_direction(xi, normal), settings.bounces, &mut rng) {
+            let towards = cosine_direction(xi, normal);
+            match self.path(origin, towards, settings.bounces, &mut rng) {
                 Some(bounced) => {
-                    let radiance = bounced + self.lamps(origin, normal, &mut rng);
+                    let lamps = self.lamps(origin, normal, &mut rng);
+                    let radiance = bounced + lamps.light;
                     sum += radiance;
                     squares += radiance.dot(LUMINANCE).powi(2);
+                    direction += towards * bounced.dot(LUMINANCE) + lamps.direction;
                 }
                 None => back += 1,
             }
@@ -290,8 +314,9 @@ impl Tracer {
         let mean = sum / count;
         let spread = (squares / count - mean.dot(LUMINANCE).powi(2)).max(0.0);
         Some(Gathered {
-            radiance: mean,
-            variance: spread / count,
+            radiance:  mean,
+            variance:  spread / count,
+            direction: direction / count,
         })
     }
 
@@ -342,7 +367,7 @@ impl Tracer {
 
     fn direct(&self, point: Vec3, normal: Vec3, rng: &mut Pcg) -> Vec3 {
         let origin = point + normal * RAY_OFFSET;
-        self.sunlight(origin, normal) + self.lamps(origin, normal, rng)
+        self.sunlight(origin, normal) + self.lamps(origin, normal, rng).light
     }
 
     fn sunlight(&self, origin: Vec3, normal: Vec3) -> Vec3 {
@@ -356,8 +381,8 @@ impl Tracer {
         self.sun.radiance * cosine
     }
 
-    fn lamps(&self, origin: Vec3, normal: Vec3, rng: &mut Pcg) -> Vec3 {
-        let mut total = Vec3::ZERO;
+    fn lamps(&self, origin: Vec3, normal: Vec3, rng: &mut Pcg) -> Incoming {
+        let mut total = Incoming::default();
         for lamp in &self.lamps {
             let irradiance = lamp.irradiance(origin, normal);
             if irradiance == Vec3::ZERO {
@@ -368,7 +393,8 @@ impl Tracer {
             if distance > 1e-4 && self.blocked(&Ray::new(origin, offset / distance), distance) {
                 continue;
             }
-            total += irradiance;
+            total.light += irradiance;
+            total.direction += offset.normalize_or_zero() * irradiance.dot(LUMINANCE);
         }
         total
     }
@@ -454,7 +480,7 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
     let smooth = denoise(&charts, gathered, settings.texel, &tracer);
     ctx.report(0.99);
 
-    let mut atlas = vec![Vec3::ZERO; layout.size.element_product() as usize];
+    let mut atlas = vec![Gathered::default(); layout.size.element_product() as usize];
     for ((job, chart), texels) in jobs.iter().zip(&charts).zip(smooth) {
         let texels = regrow(chart, texels);
         let block = with_gutter(job.rect.size, &texels, settings.gutter);
@@ -469,7 +495,8 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
 
     Ok(Baked {
         size:        layout.size,
-        texels:      atlas,
+        texels:      atlas.iter().map(|texel| texel.radiance).collect(),
+        directions:  atlas.iter().map(Gathered::toward).collect(),
         keys:        scene.receivers
             .iter()
             .map(|receiver| receiver.key.clone())
@@ -480,7 +507,7 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
     })
 }
 
-fn regrow(chart: &Chart, texels: Vec<Vec3>) -> Vec<Vec3> {
+fn regrow(chart: &Chart, texels: Vec<Gathered>) -> Vec<Gathered> {
     match &chart.shape {
         ChartShape::Plane(_) => texels,
         ChartShape::Mesh(surfels) => fill_invalid(
@@ -490,7 +517,7 @@ fn regrow(chart: &Chart, texels: Vec<Vec3>) -> Vec<Vec3> {
     }
 }
 
-pub fn with_gutter(size: UVec2, texels: &[Vec3], gutter: u32) -> Vec<Vec3> {
+pub fn with_gutter<T: Copy>(size: UVec2, texels: &[T], gutter: u32) -> Vec<T> {
     let padded = size + UVec2::splat(2 * gutter);
     let mut block = Vec::with_capacity(padded.element_product() as usize);
     for y in 0..padded.y {

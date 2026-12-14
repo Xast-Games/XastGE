@@ -34,7 +34,7 @@ pub use bake::{
     hammersley, with_gutter,
 };
 pub use denoise::{Chart, ChartShape, Plane, Surfel, denoise};
-pub use file::{LIGHTMAP_VERSION, LightmapFiles, fingerprint, load, save};
+pub use file::{LIGHTMAP_VERSION, LightmapFiles, encode_directions, fingerprint, load, save};
 pub use layout::{FaceRect, LightmapBox, LightmapLayout, LightmapSettings, face_record, mesh_record, mesh_texels};
 pub use scene::{
     Albedo, GreyboxEntry, ModelEntry, PendingOccluder, SceneSnapshot, average_albedo, axis_scale, model_key, node_key, scene_fingerprint,
@@ -124,7 +124,9 @@ impl Lightmapper {
     fn install(&mut self, render_device: &RenderDevice, registry: &mut RenderRegistry, lighting: &mut Lighting, baked: &Baked) {
         let texture = Lighting::lightmap_texture(render_device, baked.size);
         texture.write_bytes(render_device, &encode_rgba16f(&baked.texels), 8);
-        lighting.set_lightmap(render_device, registry, texture, &baked.faces);
+        let directions = Lighting::lightmap_direction_texture(render_device, baked.size);
+        directions.write_bytes(render_device, &encode_directions(&baked.directions), 4);
+        lighting.set_lightmap(render_device, registry, texture, directions, &baked.faces);
 
         self.installed = Some(Installed {
             size:        baked.size,

@@ -4,9 +4,12 @@ struct Params {
     specular: f32,
     tile: vec2<f32>,
     cutout: f32,
+    depth: f32,
 }
 
 const OCCLUSION_FLOOR: f32 = 0.2;
+const PARALLAX_STEPS: u32 = 24u;
+const PARALLAX_GRAZE: f32 = 0.15;
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var albedo_tex: texture_2d<f32>;
@@ -17,6 +20,8 @@ const OCCLUSION_FLOOR: f32 = 0.2;
 @group(0) @binding(6) var roughness_sampler: sampler;
 @group(0) @binding(7) var occlusion_tex: texture_2d<f32>;
 @group(0) @binding(8) var occlusion_sampler: sampler;
+@group(0) @binding(9) var height_tex: texture_2d<f32>;
+@group(0) @binding(10) var height_sampler: sampler;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -96,21 +101,56 @@ struct Frame {
     bitangent: vec3<f32>,
 }
 
-fn uv_frame(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> Frame {
+struct Gradients {
+    u: vec3<f32>,
+    v: vec3<f32>,
+}
+
+fn uv_gradients(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> Gradients {
     let dp1 = dpdx(p);
     let dp2 = dpdy(p);
     let duv1 = dpdx(uv);
     let duv2 = dpdy(uv);
     let across1 = cross(n, dp1);
     let across2 = cross(dp2, n);
-    let t = across2 * duv1.x + across1 * duv2.x;
-    let b = across2 * duv1.y + across1 * duv2.y;
-    let size = max(dot(t, t), dot(b, b));
+    let det = dot(dp1, across2);
+    if abs(det) < 1e-24 {
+        return Gradients(vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    return Gradients((across2 * duv1.x + across1 * duv2.x) / det, (across2 * duv1.y + across1 * duv2.y) / det);
+}
+
+fn uv_frame(gradients: Gradients) -> Frame {
+    let size = max(dot(gradients.u, gradients.u), dot(gradients.v, gradients.v));
     if size < 1e-20 {
         return Frame(vec3<f32>(0.0), vec3<f32>(0.0));
     }
     let scale = inverseSqrt(size);
-    return Frame(t * scale, -b * scale);
+    return Frame(gradients.u * scale, -gradients.v * scale);
+}
+
+fn parallax(uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>, gradients: Gradients, n: vec3<f32>, v: vec3<f32>) -> vec2<f32> {
+    let facing = dot(v, n);
+    let slide = (v - n * facing) / max(facing, PARALLAX_GRAZE) * params.depth;
+    let reach = vec2<f32>(dot(gradients.u, slide), dot(gradients.v, slide));
+    let stride = 1.0 / f32(PARALLAX_STEPS);
+
+    var found = uv - reach;
+    var hit = false;
+    var before_uv = uv;
+    var before_gap = -1.0;
+    for (var i = 0u; i <= PARALLAX_STEPS; i = i + 1u) {
+        let layer = f32(i) * stride;
+        let at = uv - reach * layer;
+        let gap = layer - (1.0 - textureSampleGrad(height_tex, height_sampler, at, uv_dx, uv_dy).r);
+        if !hit && gap >= 0.0 {
+            found = mix(at, before_uv, gap / max(gap - before_gap, 1e-5));
+            hit = true;
+        }
+        before_uv = at;
+        before_gap = gap;
+    }
+    return found;
 }
 
 @fragment
@@ -129,7 +169,14 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
         }
     }
 
-    var frame = uv_frame(surface, world, uv);
+    let gradients = uv_gradients(surface, world, uv);
+    let uv_dx = dpdx(uv);
+    let uv_dy = dpdy(uv);
+    if params.depth > 0.0 {
+        uv = parallax(uv, uv_dx, uv_dy, gradients, surface, v);
+    }
+
+    var frame = uv_frame(gradients);
     if tiled {
         frame = Frame(input.tangent, input.bitangent);
     }
@@ -150,9 +197,18 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     let shadow = shadow_factor(world, surface);
     let sun = sun_color * n_dot_l * shadow;
 
-    let ambient = indirect_light(n, occlusion, input.lightmap);
+    var ambient = ambient_light(n, occlusion);
+    var glint = vec3<f32>(0.0);
+    if input.lightmap.x >= 0.0 {
+        let baked = baked_light(input.lightmap);
+        ambient = bent_light(baked, n, surface) * occlusion;
+        let strength = length(baked.toward);
+        if strength > 1e-3 {
+            glint = baked.light * strength * blinn(n, baked.toward / strength, v, roughness) * occlusion;
+        }
+    }
 
-    var color = albedo * (sun * 0.9 + ambient) + sun * blinn(n, sun_dir, v, roughness);
+    var color = albedo * (sun * 0.9 + ambient) + sun * blinn(n, sun_dir, v, roughness) + glint;
 
     let lightmapped = input.lightmap.x >= 0.0;
     let count = min(lights.count.x, MAX_LIGHTS);

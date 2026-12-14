@@ -17,7 +17,7 @@ pub use builtin::{
 };
 pub use decal::{DECAL_LIFT, DECAL_REACH, DecalFit, decal_mesh, decal_on};
 pub use document::{ArchetypeInstance, Greybox, GreyboxColor, GreyboxFace, GreyboxShape, KebabNode, KebabScene, SceneError};
-pub use surfaces::{ROOM, Room, SceneSurfaces, Surface, SurfaceLibrary, Trim, face_surface, face_trim};
+pub use surfaces::{ROOM, Room, SURFACE_DEPTH, SceneSurfaces, Surface, SurfaceLibrary, Trim, face_surface, face_trim};
 #[cfg(feature = "app")]
 pub use render::{
     DecalPiece, DecalSpawned, GreyboxLook, GreyboxPart, GreyboxPiece, GreyboxSpawned, KebabRenderModule, ModelCache, ModelSpawned, WallBand, band_mesh,

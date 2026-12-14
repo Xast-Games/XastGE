@@ -64,9 +64,14 @@ fn lamp(at: Vec3) -> GpuLight {
 
 fn lit(level: f32, variance: f32) -> Gathered {
     Gathered {
-        radiance: Vec3::splat(level),
+        radiance:  Vec3::splat(level),
         variance,
+        direction: Vec3::ZERO,
     }
+}
+
+fn radiance(smooth: Vec<Vec<Gathered>>) -> Vec<Vec<Vec3>> {
+    smooth.into_iter().map(|chart| chart.into_iter().map(|texel| texel.radiance).collect()).collect()
 }
 
 fn plane_chart(size: UVec2, corner: Vec3, u: Vec3, normal: Vec3) -> Chart {
@@ -319,6 +324,36 @@ fn lamps_light_what_they_see() {
 }
 
 #[test]
+fn lamp_light_points_at_the_lamp() {
+    let at = Vec3::new(1.5, 2.0, 0.0);
+    let tracer = Tracer::new(&[], SkyCapture::uniform(Vec3::ZERO), SunLight::none(), &[lamp(at)]);
+    let toward = tracer.gather(Vec3::ZERO, Vec3::Y, &settings(), 5).expect("Nothing blocks the lamp").toward();
+
+    assert!(toward.length() > 0.99, "{toward}");
+    assert!(toward.normalize().dot(at.normalize()) > 0.999, "{toward}");
+}
+
+#[test]
+fn even_sky_light_leans_softly_along_the_normal() {
+    let tracer = Tracer::new(&[], SkyCapture::uniform(Vec3::ONE), SunLight::none(), &[]);
+    let toward = tracer.gather(Vec3::ZERO, Vec3::Y, &settings(), 5).expect("The sky is open").toward();
+
+    assert!((toward.y - 2.0 / 3.0).abs() < 0.05, "{toward}");
+    assert!(Vec2::new(toward.x, toward.z).length() < 0.05, "{toward}");
+}
+
+#[test]
+fn denoising_keeps_light_directions() {
+    let size = UVec2::new(4, 4);
+    let lean = Gathered { direction: Vec3::new(0.3, 0.4, 0.0), ..lit(0.5, 0.0) };
+    let smooth = denoise(&[floor_chart(size, Vec3::ZERO)], vec![vec![lean; 16]], 0.1, &open());
+
+    for texel in &smooth[0] {
+        assert!((texel.toward() - Vec3::new(0.6, 0.8, 0.0)).length() < 1e-4, "{}", texel.toward());
+    }
+}
+
+#[test]
 fn walls_cast_lamp_shadows() {
     let bulb = lamp(Vec3::new(0.0, 2.0, 0.0));
     let slab = block(Vec3::new(4.0, 0.2, 4.0), Vec3::new(0.0, 1.0, 0.0), Vec3::splat(0.5));
@@ -367,7 +402,7 @@ fn charts_walk_the_face_texels() {
 #[test]
 fn denoising_keeps_flat_light_flat() {
     let size = UVec2::new(4, 4);
-    let flat = denoise(&[floor_chart(size, Vec3::ZERO)], vec![vec![lit(0.7, 0.0); 16]], 0.1, &open());
+    let flat = radiance(denoise(&[floor_chart(size, Vec3::ZERO)], vec![vec![lit(0.7, 0.0); 16]], 0.1, &open()));
 
     assert!(flat[0].iter().all(|texel| (*texel - Vec3::splat(0.7)).abs().max_element() < 1e-5));
 }
@@ -379,11 +414,11 @@ fn noise_is_smoothed_but_edges_survive() {
     let noisy: Vec<Gathered> = (0..size.element_product())
         .map(|i| lit(if i % 3 == 0 { 0.0 } else { 0.3 }, 0.01))
         .collect();
-    let smooth = &denoise(&charts, vec![noisy], 0.1, &open())[0];
+    let smooth = &radiance(denoise(&charts, vec![noisy], 0.1, &open()))[0];
     let mean = smooth.iter().map(|texel| texel.x).sum::<f32>() / smooth.len() as f32;
     assert!(smooth.iter().all(|texel| (texel.x - mean).abs() < 0.05), "{smooth:?}");
 
-    let kept = &denoise(&charts, vec![halves(size, 0.0)], 0.1, &open())[0];
+    let kept = &radiance(denoise(&charts, vec![halves(size, 0.0)], 0.1, &open()))[0];
     assert!(kept[0].x < 1e-3 && kept[size.x as usize - 1].x > 0.999);
 }
 
@@ -395,11 +430,11 @@ fn neighbouring_boxes_blend_across_the_seam() {
     let texels = || vec![vec![lit(1.0, 0.01); 64], vec![lit(1.1, 0.01); 64]];
     let seam = |smooth: &[Vec<Vec3>]| smooth[1][4 * 8].x - smooth[0][4 * 8 + 7].x;
 
-    let joined = denoise(&[left.clone(), right], texels(), 0.1, &open());
+    let joined = radiance(denoise(&[left.clone(), right], texels(), 0.1, &open()));
     assert!(seam(&joined) < 0.05, "{}", seam(&joined));
 
     let wall = plane_chart(size, Vec3::new(0.85, 0.0, 0.05), Vec3::new(0.0, 0.1, 0.0), Vec3::X);
-    let apart = denoise(&[left, wall], texels(), 0.1, &open());
+    let apart = radiance(denoise(&[left, wall], texels(), 0.1, &open()));
     assert!((seam(&apart) - 0.1).abs() < 1e-4, "{}", seam(&apart));
 }
 
@@ -409,12 +444,12 @@ fn walls_keep_the_filter_apart() {
     let charts = [floor_chart(size, Vec3::new(0.05, 0.0, 0.05))];
     let edge = (4 * size.x + 7) as usize;
 
-    let blended = denoise(&charts, vec![halves(size, 1.0)], 0.1, &open());
+    let blended = radiance(denoise(&charts, vec![halves(size, 1.0)], 0.1, &open()));
     assert!(blended[0][edge].x > 0.1, "{}", blended[0][edge]);
 
     let wall = block(Vec3::new(0.02, 1.0, 10.0), Vec3::new(0.8, 0.5, 0.4), Vec3::splat(0.5));
     let split = Tracer::new(&[wall], SkyCapture::uniform(Vec3::ZERO), SunLight::none(), &[]);
-    let kept = denoise(&charts, vec![halves(size, 1.0)], 0.1, &split);
+    let kept = radiance(denoise(&charts, vec![halves(size, 1.0)], 0.1, &split));
     assert!(kept[0][edge].x < 1e-5, "{}", kept[0][edge]);
     assert!(kept[0][edge + 1].x > 0.9999, "{}", kept[0][edge + 1]);
 }
@@ -504,7 +539,7 @@ fn model_rects_follow_their_world_size() {
     assert_eq!(mesh_texels(unwrapped, Mat4::IDENTITY, &settings), unwrapped);
     assert_eq!(mesh_texels(unwrapped, Mat4::from_scale(Vec3::splat(2.0)), &settings), UVec2::new(80, 40));
     assert_eq!(
-        mesh_texels(unwrapped, Mat4::IDENTITY, &LightmapSettings { texel: 0.2, ..settings }),
+        mesh_texels(unwrapped, Mat4::IDENTITY, &LightmapSettings { model_texel: 0.05, ..settings }),
         UVec2::new(20, 10),
     );
 }
@@ -608,10 +643,10 @@ fn model_charts_blend_only_what_touches() {
     let split: Vec<Vec3> = (0..8).map(|i| Vec3::new(i as f32 * 0.1 + if i < 4 { 0.0 } else { 10.0 }, 0.0, 0.0)).collect();
     let halves = || vec![(0..8).map(|i| lit(if i < 4 { 0.0 } else { 1.0 }, 1.0)).collect()];
 
-    let joined = denoise(&[strip_chart(&near)], halves(), 0.1, &open());
+    let joined = radiance(denoise(&[strip_chart(&near)], halves(), 0.1, &open()));
     assert!(joined[0][3].x > 0.1, "{}", joined[0][3]);
 
-    let apart = denoise(&[strip_chart(&split)], halves(), 0.1, &open());
+    let apart = radiance(denoise(&[strip_chart(&split)], halves(), 0.1, &open()));
     assert!(apart[0][3].x < 1e-5, "{}", apart[0][3]);
     assert!(apart[0][4].x > 0.9999, "{}", apart[0][4]);
 }
@@ -655,6 +690,7 @@ fn lightmap_files_round_trip() {
     std::fs::create_dir_all(&dir).expect("Temp dir is writable");
     let files = LightmapFiles::beside(&dir.join("scene.gltf"));
     assert_eq!(files.image, dir.join("scene.lightmap.hdr"));
+    assert_eq!(files.directions, dir.join("scene.lightmap.dir.png"));
     assert_eq!(files.manifest, dir.join("scene.lightmap.json"));
 
     let record = LightmapFace {
@@ -665,6 +701,7 @@ fn lightmap_files_round_trip() {
     let baked = Baked {
         size:        UVec2::new(2, 1),
         texels:      vec![Vec3::new(0.5, 1.0, 2.0), Vec3::new(0.25, 0.0, 4.0)],
+        directions:  vec![Vec3::new(0.0, 0.8, 0.0), Vec3::new(-0.5, 0.25, 0.0)],
         keys:        vec!["scene.gltf/floor".to_owned()],
         faces:       vec![record; LIGHTMAP_FACES],
         fingerprint: 0xdead_beef,
@@ -681,6 +718,9 @@ fn lightmap_files_round_trip() {
     assert_eq!(loaded.fingerprint, baked.fingerprint);
     for (loaded, baked) in loaded.texels.iter().zip(&baked.texels) {
         assert!((*loaded - *baked).abs().max_element() < baked.max_element() * 0.02, "{loaded} vs {baked}");
+    }
+    for (loaded, baked) in loaded.directions.iter().zip(&baked.directions) {
+        assert!((*loaded - *baked).abs().max_element() < 0.01, "{loaded} vs {baked}");
     }
     assert!(missing.is_none());
 }

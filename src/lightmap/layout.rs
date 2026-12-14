@@ -14,6 +14,7 @@ use super::scene::axis_scale;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LightmapSettings {
     pub texel: f32,
+    pub model_texel: f32,
     pub gutter: u32,
     pub max_face_texels: u32,
     pub max_size: u32,
@@ -25,6 +26,7 @@ impl Default for LightmapSettings {
     fn default() -> Self {
         LightmapSettings {
             texel:           0.1,
+            model_texel:     0.025,
             gutter:          2,
             max_face_texels: 1024,
             max_size:        8192,
@@ -128,7 +130,7 @@ impl LightmapLayout {
 }
 
 pub fn mesh_texels(unwrapped: UVec2, matrix: Mat4, settings: &LightmapSettings) -> UVec2 {
-    let density = axis_scale(matrix).max_element() / (UNWRAP_TEXELS_PER_METRE * settings.texel);
+    let density = axis_scale(matrix).max_element() / (UNWRAP_TEXELS_PER_METRE * settings.model_texel);
     (unwrapped.as_vec2() * density)
         .ceil()
         .as_uvec2()

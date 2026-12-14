@@ -17,9 +17,9 @@ use crate::{
 
 use super::{
     RenderDevice,
-    material::{LitMaterial, LitParams},
+    material::{LitMaps, LitMaterial, LitParams},
     registry::RenderRegistry,
-    texture::{TextureDescriptor, TextureHandle},
+    texture::{Texture, TextureDescriptor, TextureHandle},
     types::*,
 };
 
@@ -61,14 +61,10 @@ pub fn load_model(
         .or_else(|| document.scenes().next())
         .ok_or_else(|| ModelError::Format { path: path.to_owned(), message: "has no scene".to_owned() })?;
 
-    let textures: Vec<Option<TextureHandle>> = images
-        .iter()
-        .map(|image| rgba(image).map(|image| registry.new_texture_2d(render_device, &image, texture_descriptor())))
-        .collect();
-
+    let mut maps = ModelMaps { images: &images, made: HashMap::new() };
     let materials = document
         .materials()
-        .map(|material| lit_material(&material, &textures, render_device, registry))
+        .map(|material| lit_material(&material, &mut maps, render_device, registry))
         .collect();
     let albedos = match lightmapped {
         true => document.materials().map(|material| material_albedo(&material, &images)).collect(),
@@ -196,22 +192,81 @@ fn walk(node: &gltf::Node, parent: Mat4, depth: usize, visit: &mut impl FnMut(&g
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MapKind {
+    Color,
+    Data,
+    Roughness,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MapKey {
+    image: usize,
+    kind: MapKind,
+}
+
+struct ModelMaps<'a> {
+    images: &'a [gltf::image::Data],
+    made: HashMap<MapKey, Option<TextureHandle>>,
+}
+
+impl ModelMaps<'_> {
+    fn get(
+        &mut self,
+        texture: Option<gltf::Texture<'_>>,
+        kind: MapKind,
+        render_device: &RenderDevice,
+        registry: &mut RenderRegistry,
+    ) -> Option<TextureHandle> {
+        let key = MapKey { image: texture?.source().index(), kind };
+        if let Some(made) = self.made.get(&key) {
+            return *made;
+        }
+        let made = self.images.get(key.image).and_then(rgba).map(|image| {
+            let (image, format) = match kind {
+                MapKind::Color => (image, Texture::DEFAULT_FORMAT),
+                MapKind::Data => (image, TextureFormat::Rgba8Unorm),
+                MapKind::Roughness => (green(&image), TextureFormat::Rgba8Unorm),
+            };
+            registry.new_texture_2d(render_device, &image, texture_descriptor(format))
+        });
+        self.made.insert(key, made);
+        made
+    }
+}
+
+fn green(source: &RgbaImage) -> RgbaImage {
+    RgbaImage::from_fn(source.width(), source.height(), |x, y| {
+        let g = source.get_pixel(x, y)[1];
+        image::Rgba([g, g, g, 255])
+    })
+}
+
 fn lit_material(
     material: &gltf::Material,
-    textures: &[Option<TextureHandle>],
+    maps: &mut ModelMaps<'_>,
     render_device: &RenderDevice,
     registry: &mut RenderRegistry,
 ) -> LitMaterial {
     let pbr = material.pbr_metallic_roughness();
-    let texture = pbr
-        .base_color_texture()
-        .and_then(|info| textures.get(info.texture().source().index()).copied().flatten());
-    let albedo = match texture {
-        Some(texture) => texture,
+    let albedo = maps.get(pbr.base_color_texture().map(|info| info.texture()), MapKind::Color, render_device, registry);
+    let normal = maps.get(material.normal_texture().map(|info| info.texture()), MapKind::Data, render_device, registry);
+    let roughness = maps.get(pbr.metallic_roughness_texture().map(|info| info.texture()), MapKind::Roughness, render_device, registry);
+    let occlusion = maps.get(material.occlusion_texture().map(|info| info.texture()), MapKind::Data, render_device, registry);
+
+    let albedo = match albedo {
+        Some(albedo) => albedo,
         None => registry.white_texture(render_device),
     };
+    let plain = LitMaps::plain(albedo, render_device, registry);
+    let maps = LitMaps {
+        normal:    normal.unwrap_or(plain.normal),
+        roughness: roughness.unwrap_or(plain.roughness),
+        occlusion: occlusion.unwrap_or(plain.occlusion),
+        ..plain
+    };
     let params = LitParams::new(Vec4::from_array(pbr.base_color_factor()), pbr.roughness_factor());
-    LitMaterial::new(params, albedo, render_device, registry)
+    LitMaterial::with_maps(params, maps, render_device, registry)
 }
 
 fn material_albedo(material: &gltf::Material, images: &[gltf::image::Data]) -> Vec3 {
@@ -234,9 +289,10 @@ fn average_linear(image: &RgbaImage) -> Vec3 {
     image.pixels().map(|pixel| Vec3::new(decode(pixel[0]), decode(pixel[1]), decode(pixel[2]))).sum::<Vec3>() / count
 }
 
-fn texture_descriptor() -> TextureDescriptor {
+fn texture_descriptor(format: TextureFormat) -> TextureDescriptor {
     TextureDescriptor {
         label: "Model".to_owned(),
+        format,
         filter: FilterMode::Linear,
         mipmap_filter: FilterMode::Linear,
         address_mode_u: AddressMode::Repeat,
@@ -400,5 +456,14 @@ mod tests {
         let corner = placed[0].transform_point3(Vec3::new(1.0, 0.0, 1.0));
         assert!((corner - Vec3::new(12.0, 2.0, 2.0)).length() < 1e-5);
         assert!(placed[1].abs_diff_eq(Mat4::from_translation(Vec3::new(-5.0, 0.0, 0.0)), 1e-6));
+    }
+
+    #[test]
+    fn roughness_comes_from_the_green_channel() {
+        let packed = RgbaImage::from_pixel(2, 1, image::Rgba([10, 200, 30, 40]));
+
+        let roughness = green(&packed);
+
+        assert!(roughness.pixels().all(|pixel| pixel.0 == [200, 200, 200, 255]));
     }
 }
