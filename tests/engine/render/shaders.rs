@@ -6,7 +6,7 @@ use wgpu::naga::{
 use xastge::render::{
     atmosphere::Sky,
     lighting::shadow_shader,
-    material::{ColorMaterial, LitMaterial, Material, TerrainMaterial, TintedTextureMaterial},
+    material::{ColorMaterial, GlassMaterial, LitMaterial, Material, TerrainMaterial, TintedTextureMaterial},
     temporal::Temporal,
     tonemap::Tonemap,
     types::{ShaderModuleDescriptor, ShaderSource},
@@ -33,6 +33,13 @@ fn lit_material_shader_is_valid() {
 fn lit_material_has_its_depth_fragment() {
     let module = validate(LitMaterial::shader());
     let name = LitMaterial::DEPTH_FRAGMENT.expect("Lit material cuts out in the depth prepass");
+    assert!(module.entry_points.iter().any(|entry| entry.name == name && entry.stage == ShaderStage::Fragment));
+}
+
+#[test]
+fn glass_material_has_its_refracting_fragment() {
+    let module = validate(GlassMaterial::shader());
+    let name = GlassMaterial::FRAGMENT;
     assert!(module.entry_points.iter().any(|entry| entry.name == name && entry.stage == ShaderStage::Fragment));
 }
 

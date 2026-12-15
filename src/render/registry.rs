@@ -65,24 +65,24 @@ impl RenderRegistry {
         bindings.extend(global_layouts.iter().copied());
 
         let label = pretty_type_name::pretty_type_name::<M>();
-        let prepass = M::depth_write_enabled();
+        let prepass = M::depth_write_enabled() && !M::REFRACTS;
 
         self.pipelines
             .entry(TypeId::of::<M>())
             .or_insert_with(|| {
-                Pipeline::new_render(render_device, &RenderPipelineDescriptor {
+                Pipeline::new_render_fragment(render_device, &RenderPipelineDescriptor {
                     shader: M::shader(),
                     bindings: &bindings,
                     label: &label,
                     vertex_layout: M::vertex_layout(),
                     surface_formats: &[super::SCENE_FORMAT],
                     blend_state: M::blend_state(),
-                    depth_write_enabled: false,
+                    depth_write_enabled: M::depth_write_enabled() && !prepass,
                     depth_compare: if prepass { CompareFunction::LessEqual } else { M::depth_compare() },
                     front_face: M::front_face(),
                     cull_mode: M::cull_mode(),
                     topology: M::topology(),
-                })
+                }, Some(M::FRAGMENT))
             });
 
         if !prepass {

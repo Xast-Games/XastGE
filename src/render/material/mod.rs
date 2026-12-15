@@ -9,7 +9,7 @@ pub mod terrain;
 pub mod tinted;
 
 pub use color::ColorMaterial;
-pub use lit::{BlendedLitMaterial, LitMaps, LitMaterial, LitParams};
+pub use lit::{BlendedLitMaterial, GlassMaterial, LitMaps, LitMaterial, LitParams};
 pub use skybox::{SkyParams, SkyboxMaterial};
 pub use terrain::{TerrainMaterial, TerrainTextureError, TerrainTextures};
 pub use tinted::TintedTextureMaterial;
@@ -21,6 +21,8 @@ pub trait Material: ComponentId {
     const LIT: bool = false;
     const CASTS_SHADOWS: bool = true;
     const DEPTH_FRAGMENT: Option<&'static str> = None;
+    const FRAGMENT: &'static str = "fragment";
+    const REFRACTS: bool = false;
 
     fn shader() -> ShaderModuleDescriptor<'static>;
 
@@ -95,6 +97,7 @@ mod modules {
     crate::material_module!(TintedTextureMaterialModule, TintedTextureMaterial, Vertex);
     crate::material_module!(LitMaterialModule,           LitMaterial,           Vertex);
     crate::material_module!(BlendedLitMaterialModule,    BlendedLitMaterial,    Vertex);
+    crate::material_module!(GlassMaterialModule,         GlassMaterial,         Vertex);
     crate::material_module!(TerrainMaterialModule,       TerrainMaterial,       TerrainVertex);
 }
 
@@ -103,7 +106,7 @@ mod draw {
     use flecs_ecs::prelude::*;
 
     use crate::{
-        Render, RenderDepth, Setup,
+        Render, RenderDepth, RenderTranslucent, Setup,
         app::RenderSlot,
         math::GlobalTransform,
         mesh::MeshHandle,
@@ -112,6 +115,7 @@ mod draw {
             camera::{CameraBuffer, PerspectiveCamera},
             lighting::{InstanceUniform, Lighting, LightmapSlot, cast_shadows},
             pass::DrawDescriptor,
+            refraction::Refraction,
             registry::RenderRegistry,
             temporal::write_motion,
             types::*,
@@ -140,12 +144,18 @@ mod draw {
                 let camera = CameraBuffer::layout(device);
                 let light = Lighting::layout(device);
                 let shadow = Lighting::shadow_layout(device);
-                let globals = [&camera, &light, &shadow];
-                registry.register_material::<M>(device, if M::LIT { &globals[..] } else { &globals[..1] });
+                let behind = Refraction::layout(device);
+                let globals = [&camera, &light, &shadow, &behind];
+                registry.register_material::<M>(device, &globals[..global_count::<M>()]);
             });
 
         if M::LIT && M::CASTS_SHADOWS {
             cast_shadows::<M, V>(world);
+        }
+
+        if M::REFRACTS {
+            draw_refracting::<M, V>(world);
+            return;
         }
 
         if M::depth_write_enabled() {
@@ -193,6 +203,61 @@ mod draw {
         if M::depth_write_enabled() {
             write_motion::<M, V>(world);
         }
+    }
+
+    fn global_count<M: Material>() -> usize {
+        if M::REFRACTS {
+            4
+        } else if M::LIT {
+            3
+        } else {
+            1
+        }
+    }
+
+    fn draw_refracting<M, V>(world: &World)
+    where
+        M: Material + 'static,
+        V: Send + Sync + 'static,
+    {
+        let cameras = world.query::<&CameraBuffer>()
+            .with(PerspectiveCamera::id())
+            .build();
+        let mut drawables = world.query::<(&MeshHandle<V>, &M, &GlobalTransform, Option<&LightmapSlot>)>().build();
+
+        world.system_named::<(
+            &mut RenderSlot,
+            &RenderRegistry,
+            &Lighting,
+            &mut Refraction,
+        )>(&format!("Draw {}", pretty_type_name::<M>()))
+            .kind(RenderTranslucent)
+            .each(move |(slot, registry, lighting, refraction)| {
+                if !drawables.is_true() {
+                    return;
+                }
+                let (device, _, ctx) = slot.parts_mut();
+                let behind = refraction.capture(device, ctx);
+                let canvases: &[&dyn RenderSurface] = &[device.scene_texture()];
+                let mut pass = ctx.render_pass(canvases, device.depth_texture(), Operations {
+                    load:  LoadOp::Load,
+                    store: StoreOp::Store,
+                });
+
+                cameras.each(|camera| {
+                    let globals = [camera.resource(), lighting.resource(), lighting.shadow_resource(), behind];
+
+                    drawables.each(|(mesh, material, transform, slot)| {
+                        let instance = InstanceUniform::new(transform, slot);
+                        pass.draw(device, registry, DrawDescriptor {
+                            drawable:                Some(mesh),
+                            instance_data:           Some(&instance),
+                            global_shader_resources: &globals,
+                            material,
+                        });
+                    });
+                });
+            });
     }
 
     fn draw_depth<M, V>(world: &World)

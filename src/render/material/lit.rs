@@ -29,7 +29,8 @@ pub struct LitParams {
     pub tile: Vec2,
     pub cutout: f32,
     pub depth: f32,
-    pub _padding: Vec2,
+    pub transmission: f32,
+    pub ior: f32,
     pub emissive: Vec4,
 }
 
@@ -42,7 +43,8 @@ impl LitParams {
             tile: Vec2::ZERO,
             cutout: 0.0,
             depth: 0.0,
-            _padding: Vec2::ZERO,
+            transmission: 0.0,
+            ior: 1.5,
             emissive: Vec4::ZERO,
         }
     }
@@ -213,6 +215,46 @@ impl Material for BlendedLitMaterial {
 
     fn depth_write_enabled() -> bool {
         false
+    }
+
+    fn cull_mode() -> Option<Face> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Component)]
+pub struct GlassMaterial {
+    pub lit: LitMaterial,
+}
+
+impl Material for GlassMaterial {
+    const LIT: bool = true;
+    const CASTS_SHADOWS: bool = false;
+    const FRAGMENT: &'static str = "refracted";
+    const REFRACTS: bool = true;
+
+    fn shader() -> ShaderModuleDescriptor<'static> {
+        compose("Glass", &[
+            &lit_wgsl(),
+            include_str!("../../../assets/shaders/lit.wgsl"),
+            include_str!("../../../assets/shaders/glass.wgsl"),
+        ])
+    }
+
+    fn vertex_layout() -> Option<VertexBufferLayout<'static>> {
+        LitMaterial::vertex_layout()
+    }
+
+    fn shader_resource_layout(render_device: &RenderDevice) -> ShaderResourceLayout {
+        LitMaterial::shader_resource_layout(render_device)
+    }
+
+    fn shader_resource(&self, render_device: &RenderDevice, registry: &RenderRegistry) -> &ShaderResource {
+        self.lit.shader_resource(render_device, registry)
+    }
+
+    fn blend_state() -> BlendState {
+        BlendState::REPLACE
     }
 
     fn cull_mode() -> Option<Face> {

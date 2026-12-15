@@ -21,6 +21,7 @@ pub mod atmosphere;
 pub mod camera;
 pub mod lighting;
 pub mod model;
+pub mod refraction;
 pub mod temporal;
 pub mod tonemap;
 
@@ -71,6 +72,7 @@ impl flecs_ecs::addons::Module for RenderModule {
         world.import::<lighting::LightingModule>();
         world.import::<atmosphere::AtmosphereModule>();
         world.import::<temporal::TemporalModule>();
+        world.import::<refraction::RefractionModule>();
         world.import::<tonemap::TonemapModule>();
     }
 }
@@ -119,6 +121,7 @@ impl RenderDevice {
             required_features: wgpu::Features::PUSH_CONSTANTS,
             required_limits: wgpu::Limits {
                 max_push_constant_size: 128,
+                max_bind_groups: adapter.limits().max_bind_groups,
                 ..Default::default()
             },
             label: Some("Logical device"),
@@ -248,7 +251,7 @@ fn scene_descriptor(size: UVec2) -> TextureDescriptor {
         width:  size.x,
         height: size.y,
         format: SCENE_FORMAT,
-        usage:  TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        usage:  TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
         label:  "Scene".to_owned(),
         ..Default::default()
     }

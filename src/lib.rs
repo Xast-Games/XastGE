@@ -44,6 +44,10 @@ pub struct RenderDepth;
 #[derive(Component)]
 pub struct Render;
 
+/// Runs after native and plugin `Render` systems, over a copy of the opaque scene.
+#[derive(Component)]
+pub struct RenderTranslucent;
+
 #[derive(Component)]
 pub struct RenderPostProcess;
 

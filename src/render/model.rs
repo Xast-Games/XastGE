@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     RenderDevice,
-    material::{BlendedLitMaterial, LitMaps, LitMaterial, LitParams},
+    material::{BlendedLitMaterial, GlassMaterial, LitMaps, LitMaterial, LitParams},
     registry::RenderRegistry,
     texture::{Texture, TextureDescriptor, TextureHandle},
     types::*,
@@ -33,11 +33,18 @@ pub enum ModelError {
     Format { path: PathBuf, message: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transparency {
+    Opaque,
+    Blended,
+    Refracted,
+}
+
 #[derive(Debug, Clone)]
 pub struct GltfModelPiece {
     pub mesh: MeshHandle<Vertex>,
     pub material: LitMaterial,
-    pub blend: bool,
+    pub transparency: Transparency,
     pub transform: Transform,
     pub lightmap: Option<LightmapMesh>,
 }
@@ -67,7 +74,7 @@ pub fn load_model(
         .materials()
         .map(|material| lit_material(&material, &mut maps, render_device, registry))
         .collect();
-    let blends = document.materials().map(|material| blended(&material)).collect();
+    let transparencies = document.materials().map(|material| transparency(&material)).collect();
     let albedos = match lightmapped {
         true => document.materials().map(|material| material_albedo(&material, &images)).collect(),
         false => Vec::new(),
@@ -79,7 +86,7 @@ pub fn load_model(
         render_device,
         registry,
         materials,
-        blends,
+        transparencies,
         albedos,
         lightmapped,
         fallback: None,
@@ -101,11 +108,11 @@ pub fn spawn_pieces(pieces: &[GltfModelPiece], parent: EntityView<'_>) {
             .set(piece.mesh)
             .set(piece.transform)
             .set(ModelPiece { index: index as u32 });
-        if piece.blend {
-            entity.set(BlendedLitMaterial { lit: piece.material.clone() });
-        } else {
-            entity.set(piece.material.clone());
-        }
+        match piece.transparency {
+            Transparency::Opaque => entity.set(piece.material.clone()),
+            Transparency::Blended => entity.set(BlendedLitMaterial { lit: piece.material.clone() }),
+            Transparency::Refracted => entity.set(GlassMaterial { lit: piece.material.clone() }),
+        };
         if let Some(lightmap) = &piece.lightmap {
             entity.set(lightmap.clone());
         }
@@ -118,7 +125,7 @@ struct Loader<'a> {
     render_device: &'a RenderDevice,
     registry: &'a mut RenderRegistry,
     materials: Vec<LitMaterial>,
-    blends: Vec<bool>,
+    transparencies: Vec<Transparency>,
     albedos: Vec<Vec3>,
     lightmapped: bool,
     fallback: Option<LitMaterial>,
@@ -169,7 +176,7 @@ impl Loader<'_> {
             uploaded.push(GltfModelPiece {
                 mesh,
                 material,
-                blend: primitive.material().index().and_then(|i| self.blends.get(i)).copied().unwrap_or(false),
+                transparency: primitive.material().index().and_then(|i| self.transparencies.get(i)).copied().unwrap_or(Transparency::Opaque),
                 transform: Transform::default(),
                 lightmap,
             });
@@ -277,8 +284,10 @@ fn lit_material(
         ..plain
     };
     let params = LitParams {
-        emissive: emission(material),
-        cutout:   cutout(material),
+        emissive:     emission(material),
+        cutout:       cutout(material),
+        transmission: material.transmission().map_or(0.0, |transmission| transmission.transmission_factor()),
+        ior:          material.ior().unwrap_or(1.5),
         ..LitParams::new(Vec4::from_array(pbr.base_color_factor()), pbr.roughness_factor())
     };
     LitMaterial::with_maps(params, maps, render_device, registry)
@@ -295,8 +304,14 @@ fn cutout(material: &gltf::Material) -> f32 {
     }
 }
 
-fn blended(material: &gltf::Material) -> bool {
-    material.alpha_mode() == gltf::material::AlphaMode::Blend
+fn transparency(material: &gltf::Material) -> Transparency {
+    if material.transmission().is_some_and(|transmission| transmission.transmission_factor() > 0.0) {
+        Transparency::Refracted
+    } else if material.alpha_mode() == gltf::material::AlphaMode::Blend {
+        Transparency::Blended
+    } else {
+        Transparency::Opaque
+    }
 }
 
 fn material_albedo(material: &gltf::Material, images: &[gltf::image::Data]) -> Vec3 {
@@ -490,12 +505,13 @@ mod tests {
 
     const LOOKS: &str = r#"{
         "asset": { "version": "2.0" },
-        "extensionsUsed": ["KHR_materials_emissive_strength"],
+        "extensionsUsed": ["KHR_materials_emissive_strength", "KHR_materials_transmission", "KHR_materials_ior"],
         "materials": [
             { "name": "Plain" },
             { "name": "Bulb", "emissiveFactor": [1.0, 0.5, 0.25], "extensions": { "KHR_materials_emissive_strength": { "emissiveStrength": 4.0 } } },
             { "name": "Glass", "alphaMode": "BLEND" },
-            { "name": "Leaf", "alphaMode": "MASK", "alphaCutoff": 0.3 }
+            { "name": "Leaf", "alphaMode": "MASK", "alphaCutoff": 0.3 },
+            { "name": "Lens", "alphaMode": "BLEND", "extensions": { "KHR_materials_transmission": { "transmissionFactor": 1.0 }, "KHR_materials_ior": { "ior": 1.45 } } }
         ]
     }"#;
 
@@ -513,12 +529,20 @@ mod tests {
     }
 
     #[test]
-    fn alpha_modes_pick_blending_or_cutout() {
+    fn transmission_and_alpha_modes_pick_the_transparency() {
         let document = looks();
         let materials: Vec<gltf::Material> = document.materials().collect();
+        let picked: Vec<Transparency> = materials.iter().map(transparency).collect();
 
-        assert_eq!(materials.iter().map(blended).collect::<Vec<_>>(), vec![false, false, true, false]);
-        assert_eq!(materials.iter().map(cutout).collect::<Vec<_>>(), vec![0.0, 0.0, 0.0, 0.3]);
+        assert_eq!(picked, vec![
+            Transparency::Opaque,
+            Transparency::Opaque,
+            Transparency::Blended,
+            Transparency::Opaque,
+            Transparency::Refracted,
+        ]);
+        assert_eq!(materials.iter().map(cutout).collect::<Vec<_>>(), vec![0.0, 0.0, 0.0, 0.3, 0.0]);
+        assert_eq!(materials[4].ior(), Some(1.45));
     }
 
     #[test]

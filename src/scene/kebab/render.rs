@@ -14,7 +14,7 @@ use crate::{
     mesh::{Mesh, MeshHandle, SideBand, Vertex},
     render::{
         RenderDevice,
-        material::{BlendedLitMaterial, BlendedLitMaterialModule, LitMaps, LitMaterial, LitMaterialModule, LitParams},
+        material::{BlendedLitMaterial, BlendedLitMaterialModule, GlassMaterialModule, LitMaps, LitMaterial, LitMaterialModule, LitParams},
         model::{GltfModelPiece, load_model, spawn_pieces},
         registry::{RenderRegistry, RenderRegistryModule},
         texture::{Texture, TextureDescriptor, TextureHandle},
@@ -328,6 +328,7 @@ impl Module for KebabRenderModule {
         world.import::<RenderRegistryModule>();
         world.import::<LitMaterialModule>();
         world.import::<BlendedLitMaterialModule>();
+        world.import::<GlassMaterialModule>();
 
         world.component::<ModelCache>().add_trait::<flecs::Singleton>();
         world.set(ModelCache::default());

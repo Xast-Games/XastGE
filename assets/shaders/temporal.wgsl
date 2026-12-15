@@ -17,13 +17,23 @@ struct Params {
 const BLEND: f32 = 0.1;
 const CLIP: f32 = 1.25;
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+const BRIGHTEST: f32 = 60000.0;
 
 fn compress(color: vec3<f32>) -> vec3<f32> {
     return color / (1.0 + dot(color, LUMA));
 }
 
 fn expand(color: vec3<f32>) -> vec3<f32> {
-    return color / max(1.0 - dot(color, LUMA), 1e-4);
+    let expanded = color / max(1.0 - dot(color, LUMA), 1.0 / (1.0 + BRIGHTEST));
+    return clamp(expanded, vec3<f32>(0.0), vec3<f32>(BRIGHTEST));
+}
+
+fn finite(color: vec3<f32>) -> vec3<f32> {
+    return select(clamp(color, vec3<f32>(0.0), vec3<f32>(BRIGHTEST)), vec3<f32>(0.0), color != color);
+}
+
+fn load_scene(pixel: vec2<i32>) -> vec3<f32> {
+    return compress(finite(textureLoad(scene, pixel, 0).rgb));
 }
 
 fn to_ycocg(c: vec3<f32>) -> vec3<f32> {
@@ -82,7 +92,7 @@ fn sample_history(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
             total += w;
         }
     }
-    return max(color / total, vec3<f32>(0.0));
+    return finite(color / total);
 }
 
 @compute @workgroup_size(16, 16)
@@ -95,7 +105,7 @@ fn compute(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = vec2<i32>(id.xy);
     let limit = vec2<i32>(dimensions) - 1;
 
-    let current = compress(textureLoad(scene, pixel, 0).rgb);
+    let current = load_scene(pixel);
     var mean = vec3<f32>(0.0);
     var square = vec3<f32>(0.0);
     var low = vec3<f32>(1e9);
@@ -105,7 +115,7 @@ fn compute(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let at = clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), limit);
-            let c = to_ycocg(compress(textureLoad(scene, at, 0).rgb));
+            let c = to_ycocg(load_scene(at));
             mean += c;
             square += c * c;
             low = min(low, c);

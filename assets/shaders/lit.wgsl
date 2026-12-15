@@ -5,6 +5,8 @@ struct Params {
     tile: vec2<f32>,
     cutout: f32,
     depth: f32,
+    transmission: f32,
+    ior: f32,
     emissive: vec4<f32>,
 }
 
