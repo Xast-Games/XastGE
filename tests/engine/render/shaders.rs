@@ -1,17 +1,18 @@
 use wgpu::naga::{
+    Module, ShaderStage,
     front::wgsl,
     valid::{Capabilities, ValidationFlags, Validator},
 };
 use xastge::render::{
     atmosphere::Sky,
     lighting::shadow_shader,
-    material::{LitMaterial, Material, TerrainMaterial},
+    material::{ColorMaterial, LitMaterial, Material, TerrainMaterial, TintedTextureMaterial},
     temporal::Temporal,
     tonemap::Tonemap,
     types::{ShaderModuleDescriptor, ShaderSource},
 };
 
-fn validate(descriptor: ShaderModuleDescriptor<'static>) {
+fn validate(descriptor: ShaderModuleDescriptor<'static>) -> Module {
     let label = descriptor.label.unwrap_or("Unnamed");
     let ShaderSource::Wgsl(source) = descriptor.source else {
         panic!("{label} is not WGSL");
@@ -20,11 +21,25 @@ fn validate(descriptor: ShaderModuleDescriptor<'static>) {
     Validator::new(ValidationFlags::all(), Capabilities::PUSH_CONSTANT)
         .validate(&module)
         .unwrap_or_else(|e| panic!("{label}:\n{}", e.emit_to_string(&source)));
+    module
 }
 
 #[test]
 fn lit_material_shader_is_valid() {
     validate(LitMaterial::shader());
+}
+
+#[test]
+fn lit_material_has_its_depth_fragment() {
+    let module = validate(LitMaterial::shader());
+    let name = LitMaterial::DEPTH_FRAGMENT.expect("Lit material cuts out in the depth prepass");
+    assert!(module.entry_points.iter().any(|entry| entry.name == name && entry.stage == ShaderStage::Fragment));
+}
+
+#[test]
+fn unlit_material_shaders_are_valid() {
+    validate(ColorMaterial::shader());
+    validate(TintedTextureMaterial::shader());
 }
 
 #[test]

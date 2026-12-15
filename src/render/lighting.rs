@@ -56,11 +56,29 @@ pub fn shadow_shader() -> ShaderModuleDescriptor<'static> {
     compose("Shadow", &[&lights_wgsl(), include_str!("../../assets/shaders/terrain_shadow.wgsl")])
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShadowFilter {
+    Off,
+    Hard,
+    Soft,
+}
+
+impl ShadowFilter {
+    pub fn code(self) -> f32 {
+        match self {
+            ShadowFilter::Off => 0.0,
+            ShadowFilter::Soft => 1.0,
+            ShadowFilter::Hard => 2.0,
+        }
+    }
+}
+
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ShadowSettings {
     pub extents: [f32; SHADOW_CASCADES],
     pub depth_bias_texels: f32,
     pub normal_offset_texels: f32,
+    pub filter: ShadowFilter,
 }
 
 impl Default for ShadowSettings {
@@ -69,6 +87,7 @@ impl Default for ShadowSettings {
             extents:              [8.0, 24.0, 72.0, 220.0],
             depth_bias_texels:    1.0,
             normal_offset_texels: 1.5,
+            filter:               ShadowFilter::Soft,
         }
     }
 }
@@ -79,6 +98,7 @@ pub struct LitEnvironment {
     pub fog_density: f32,
     pub fog_height: f32,
     pub fog_falloff: f32,
+    pub parallax: bool,
 }
 
 impl Default for LitEnvironment {
@@ -88,6 +108,7 @@ impl Default for LitEnvironment {
             fog_density: 0.00012,
             fog_height:  0.0,
             fog_falloff: 0.0,
+            parallax:    true,
         }
     }
 }
@@ -150,7 +171,7 @@ impl SunUniform {
             sun:      dir.extend(sun.strength),
             color:    sun.color.extend(1.0),
             shadows:  Vec4::new(
-                if sun.shadows { 1.0 } else { 0.0 },
+                if sun.shadows { shadows.filter.code() } else { 0.0 },
                 1.0 / SHADOW_RESOLUTION as f32,
                 sun.radius_degrees.max(0.0).to_radians(),
                 0.0,
@@ -237,6 +258,7 @@ pub struct LightsUniform {
     pub ambient: Vec4,
     pub fog: Vec4,
     pub count: UVec4,
+    pub features: UVec4,
     pub lights: [GpuLight; MAX_LIGHTS],
 }
 
@@ -254,6 +276,7 @@ impl LightsUniform {
         uniform.ambient = Vec4::new(environment.ambient, 0.0, 0.0, 0.0);
         uniform.fog = Vec4::new(environment.fog_density, environment.fog_height, environment.fog_falloff, 0.0);
         uniform.count = UVec4::new(nearest.len() as u32, 0, 0, 0);
+        uniform.features = UVec4::new(environment.parallax as u32, 0, 0, 0);
         for (slot, (light, transform)) in uniform.lights.iter_mut().zip(nearest) {
             *slot = GpuLight::new(light, transform);
         }
@@ -645,7 +668,7 @@ mod module {
     {
         world.import::<LightingModule>();
 
-        let casters = world.query::<(&MeshHandle<V>, &M, &GlobalTransform)>().build();
+        let mut casters = world.query::<(&MeshHandle<V>, &M, &GlobalTransform)>().build();
         let name = format!("Cast {} shadows", pretty_type_name::<M>());
         let mut pipeline = None;
 
@@ -656,7 +679,7 @@ mod module {
         )>(&name)
             .kind(RenderShadows)
             .each(move |(slot, registry, lighting)| {
-                if !lighting.casts_shadows() {
+                if !lighting.casts_shadows() || !casters.is_true() {
                     return;
                 }
                 let Some(layout) = M::vertex_layout() else {

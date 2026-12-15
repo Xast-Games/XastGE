@@ -100,12 +100,34 @@ impl<'a> RenderPass<'a> {
         registry: &RenderRegistry,
         descriptor: DrawDescriptor<'mat, 'other, T, M>,
     ) {
-        let shader_resource = descriptor.material.shader_resource(render_device, registry);
         let Some(pipeline) = registry.get_pipeline::<M>() else {
             log::error!("Material `{}` is not registered", pretty_type_name::<M>());
             return;
         };
+        self.draw_with(pipeline, render_device, registry, descriptor);
+    }
 
+    pub fn draw_depth<'mat, 'other, T: Pod, M: Material + 'static>(
+        &mut self,
+        render_device: &RenderDevice,
+        registry: &RenderRegistry,
+        descriptor: DrawDescriptor<'mat, 'other, T, M>,
+    ) {
+        let Some(pipeline) = registry.get_depth_pipeline::<M>() else {
+            log::error!("Material `{}` has no depth pipeline", pretty_type_name::<M>());
+            return;
+        };
+        self.draw_with(pipeline, render_device, registry, descriptor);
+    }
+
+    fn draw_with<'mat, 'other, T: Pod, M: Material + 'static>(
+        &mut self,
+        pipeline: &Pipeline,
+        render_device: &RenderDevice,
+        registry: &RenderRegistry,
+        descriptor: DrawDescriptor<'mat, 'other, T, M>,
+    ) {
+        let shader_resource = descriptor.material.shader_resource(render_device, registry);
         if let Pipeline::Render(p) = pipeline {
             self.pass.set_pipeline(p);
         } else {

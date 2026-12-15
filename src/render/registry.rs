@@ -39,11 +39,13 @@ impl Module for RenderRegistryModule {
 #[derive(Component, Default)]
 pub struct RenderRegistry {
     pipelines: HashMap<TypeId, Pipeline>,
+    depth_pipelines: HashMap<TypeId, Pipeline>,
     buffers: SlotMap<BufferHandle, BufferStorage>,
     textures: SlotMap<TextureHandle, Texture>,
     fonts: SlotMap<FontHandle, FontData>,
     placeholder_texture: TextureHandle,
     white_texture: TextureHandle,
+    black_texture: TextureHandle,
     flat_normal_texture: TextureHandle,
 }
 
@@ -62,27 +64,55 @@ impl RenderRegistry {
         bindings.push(&material_layout);
         bindings.extend(global_layouts.iter().copied());
 
+        let label = pretty_type_name::pretty_type_name::<M>();
+        let prepass = M::depth_write_enabled();
+
         self.pipelines
             .entry(TypeId::of::<M>())
-            .or_insert(
+            .or_insert_with(|| {
                 Pipeline::new_render(render_device, &RenderPipelineDescriptor {
                     shader: M::shader(),
                     bindings: &bindings,
-                    label: &pretty_type_name::pretty_type_name::<M>(),
+                    label: &label,
                     vertex_layout: M::vertex_layout(),
                     surface_formats: &[super::SCENE_FORMAT],
                     blend_state: M::blend_state(),
-                    depth_write_enabled: M::depth_write_enabled(),
-                    depth_compare: M::depth_compare(),
+                    depth_write_enabled: false,
+                    depth_compare: if prepass { CompareFunction::LessEqual } else { M::depth_compare() },
                     front_face: M::front_face(),
                     cull_mode: M::cull_mode(),
                     topology: M::topology(),
                 })
-            );
+            });
+
+        if !prepass {
+            return;
+        }
+        self.depth_pipelines
+            .entry(TypeId::of::<M>())
+            .or_insert_with(|| {
+                Pipeline::new_render_fragment(render_device, &RenderPipelineDescriptor {
+                    shader:              M::shader(),
+                    bindings:            &bindings,
+                    label:               &format!("{label} Depth"),
+                    vertex_layout:       M::vertex_layout(),
+                    surface_formats:     &[],
+                    blend_state:         BlendState::REPLACE,
+                    depth_write_enabled: true,
+                    depth_compare:       M::depth_compare(),
+                    front_face:          M::front_face(),
+                    cull_mode:           M::cull_mode(),
+                    topology:            M::topology(),
+                }, M::DEPTH_FRAGMENT)
+            });
     }
 
     pub fn get_pipeline<M: Material + 'static>(&self) -> Option<&Pipeline> {
         self.pipelines.get(&TypeId::of::<M>())
+    }
+
+    pub fn get_depth_pipeline<M: Material + 'static>(&self) -> Option<&Pipeline> {
+        self.depth_pipelines.get(&TypeId::of::<M>())
     }
 
     pub fn new_buffer<T: Pod>(
@@ -174,6 +204,19 @@ impl RenderRegistry {
         }
 
         self.white_texture
+    }
+
+    pub fn black_texture(&mut self, render_device: &RenderDevice) -> TextureHandle {
+        if self.black_texture.is_null() {
+            let image = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]));
+            let descriptor = TextureDescriptor {
+                label: "Black".to_owned(),
+                ..Default::default()
+            };
+            self.black_texture = self.upload_texture(render_device, &image, descriptor);
+        }
+
+        self.black_texture
     }
 
     pub fn flat_normal_texture(&mut self, render_device: &RenderDevice) -> TextureHandle {

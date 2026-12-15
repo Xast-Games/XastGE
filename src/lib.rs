@@ -39,6 +39,9 @@ pub struct Update;
 pub struct RenderShadows;
 
 #[derive(Component)]
+pub struct RenderDepth;
+
+#[derive(Component)]
 pub struct Render;
 
 #[derive(Component)]

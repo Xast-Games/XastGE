@@ -12,7 +12,7 @@ use crate::render::Canvas;
 use crate::render::draw_context::DrawContext;
 use crate::render::types::GpuColor;
 use crate::{
-    Render, RenderOverlay, RenderPostProcess, RenderShadows, Setup, Update, 
+    Render, RenderDepth, RenderOverlay, RenderPostProcess, RenderShadows, Setup, Update, 
     app::{
         helper::{GameLoopCallbacks, game_loop},
         input::{Keyboard, Mouse},
@@ -37,6 +37,7 @@ pub struct EcsPipelines {
     setup_pipeline: Entity,
     update_pipeline: Entity,
     shadow_pipeline: Entity,
+    depth_pipeline: Entity,
     render_pipeline: Entity,
     post_process_pipeline: Entity,
     overlay_pipeline: Entity,
@@ -58,6 +59,11 @@ impl EcsPipelines {
             shadow_pipeline: world.pipeline()
                 .with(System)
                 .with(RenderShadows)
+                .build()
+                .id(),
+            depth_pipeline: world.pipeline()
+                .with(System)
+                .with(RenderDepth)
                 .build()
                 .id(),
             render_pipeline: world.pipeline()
@@ -327,6 +333,7 @@ impl XastGE {
                     });
 
                     g.game.world.run_pipeline_time(g.game.pipelines.shadow_pipeline, 0.0);
+                    g.game.world.run_pipeline_time(g.game.pipelines.depth_pipeline, 0.0);
                     g.game.world.run_pipeline_time(g.game.pipelines.render_pipeline, 0.0);
                     // RenderSlot is still fully populated (device + canvas + draw_context) here.
                     plugin::run_phase(&g.game.world, XastPhase::Render, 0.0);

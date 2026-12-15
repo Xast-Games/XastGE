@@ -233,6 +233,17 @@ pub fn build_orthographic_uniform(
 pub const JITTER_FRAMES: u32 = 8;
 pub const GOLDEN_ANGLE: f32 = 2.399_963;
 
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Antialiasing {
+    pub enabled: bool,
+}
+
+impl Default for Antialiasing {
+    fn default() -> Self {
+        Antialiasing { enabled: true }
+    }
+}
+
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct MainView {
     pub position: Vec3,
@@ -256,7 +267,15 @@ impl MainView {
         }
     }
 
-    pub fn after(self, previous: &MainView, size: UVec2) -> MainView {
+    pub fn after(self, previous: &MainView, size: UVec2, antialiasing: &Antialiasing) -> MainView {
+        if !antialiasing.enabled {
+            return MainView {
+                previous_view_proj: previous.view_proj,
+                jitter:             Vec2::ZERO,
+                frame:              previous.frame,
+                ..self
+            };
+        }
         let frame = previous.frame.wrapping_add(1);
         MainView {
             previous_view_proj: previous.view_proj,
@@ -352,15 +371,18 @@ mod module {
             world.component::<MainView>().add_trait::<flecs::Singleton>();
             world.set(MainView::default());
 
+            world.component::<Antialiasing>().add_trait::<flecs::Singleton>();
+            world.set(Antialiasing::default());
+
             let views = world.query::<(&Camera, &PerspectiveCamera, &GlobalTransform)>().build();
-            world.system_named::<(&RenderSlot, &mut MainView)>("Pick main view")
+            world.system_named::<(&RenderSlot, &Antialiasing, &mut MainView)>("Pick main view")
                 .kind(RenderShadows)
-                .each(move |(slot, main)| {
+                .each(move |(slot, antialiasing, main)| {
                     let mut first = None;
                     views.each(|(camera, projection, transform)| {
                         first.get_or_insert_with(|| MainView::new(camera, projection, transform));
                     });
-                    *main = first.unwrap_or_default().after(main, slot.device().size());
+                    *main = first.unwrap_or_default().after(main, slot.device().size(), antialiasing);
                 });
 
             let orthographic = world.query::<&mut OrthographicCamera>()

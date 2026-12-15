@@ -486,6 +486,7 @@ fn surface_material(
         roughness: roughness.unwrap_or(plain.roughness),
         occlusion: occlusion.unwrap_or(plain.occlusion),
         height:    height.unwrap_or(plain.height),
+        emissive:  plain.emissive,
     };
     let depth = if height.is_some() { surface.depth } else { 0.0 };
     Ok(LitMaterial::with_maps(LitParams { depth, ..params }, maps, render_device, registry))

@@ -5,6 +5,7 @@ struct Params {
     tile: vec2<f32>,
     cutout: f32,
     depth: f32,
+    emissive: vec4<f32>,
 }
 
 const OCCLUSION_FLOOR: f32 = 0.2;
@@ -22,6 +23,8 @@ const PARALLAX_GRAZE: f32 = 0.15;
 @group(0) @binding(8) var occlusion_sampler: sampler;
 @group(0) @binding(9) var height_tex: texture_2d<f32>;
 @group(0) @binding(10) var height_sampler: sampler;
+@group(0) @binding(11) var emissive_tex: texture_2d<f32>;
+@group(0) @binding(12) var emissive_sampler: sampler;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -31,7 +34,7 @@ struct VertexInput {
 }
 
 struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) texcoord: vec2<f32>,
@@ -153,6 +156,42 @@ fn parallax(uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>, gradients: Gradie
     return found;
 }
 
+struct Mapping {
+    uv: vec2<f32>,
+    gradients: Gradients,
+}
+
+fn mapping(input: VertexOutput, surface: vec3<f32>, v: vec3<f32>) -> Mapping {
+    var uv = input.texcoord;
+    if params.tile.x > 0.0 {
+        uv.x = dot(input.world, input.tangent) / params.tile.x;
+        if params.tile.y > 0.0 {
+            uv.y = -dot(input.world, input.bitangent) / params.tile.y;
+        }
+    }
+
+    let gradients = uv_gradients(surface, input.world, uv);
+    let uv_dx = dpdx(uv);
+    let uv_dy = dpdy(uv);
+    if params.depth > 0.0 && lights.features.x != 0u {
+        uv = parallax(uv, uv_dx, uv_dy, gradients, surface, v);
+    }
+    return Mapping(uv, gradients);
+}
+
+@fragment
+fn prepass(input: VertexOutput, @builtin(front_facing) front: bool) {
+    if params.cutout <= 0.0 {
+        return;
+    }
+    let surface = normalize(input.normal) * select(-1.0, 1.0, front);
+    let v = normalize(cam_uniform.position - input.world);
+    let uv = mapping(input, surface, v).uv;
+    if (textureSample(albedo_tex, albedo_sampler, uv) * params.base_color).a < params.cutout {
+        discard;
+    }
+}
+
 @fragment
 fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let world = input.world;
@@ -160,24 +199,12 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     let surface = normalize(input.normal) * facing;
     let v = normalize(cam_uniform.position - world);
 
-    let tiled = params.tile.x > 0.0;
-    var uv = input.texcoord;
-    if tiled {
-        uv.x = dot(world, input.tangent) / params.tile.x;
-        if params.tile.y > 0.0 {
-            uv.y = -dot(world, input.bitangent) / params.tile.y;
-        }
-    }
-
-    let gradients = uv_gradients(surface, world, uv);
-    let uv_dx = dpdx(uv);
-    let uv_dy = dpdy(uv);
-    if params.depth > 0.0 {
-        uv = parallax(uv, uv_dx, uv_dy, gradients, surface, v);
-    }
+    let mapped_uv = mapping(input, surface, v);
+    let uv = mapped_uv.uv;
+    let gradients = mapped_uv.gradients;
 
     var frame = uv_frame(gradients);
-    if tiled {
+    if params.tile.x > 0.0 {
         frame = Frame(input.tangent, input.bitangent);
     }
     let mapped = textureSample(normal_tex, normal_sampler, uv).xyz * 2.0 - 1.0;
@@ -194,7 +221,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     let sun_dir = normalize(light.sun.xyz);
     let sun_color = sun_radiance();
     let n_dot_l = max(dot(n, sun_dir), 0.0);
-    let shadow = shadow_factor(world, surface);
+    let shadow = sun_shadow(world, surface, n_dot_l);
     let sun = sun_color * n_dot_l * shadow;
 
     var ambient = ambient_light(n, occlusion);
@@ -218,6 +245,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
         }
         color = color + local_light(i, world, n, v, albedo, roughness);
     }
+    color = color + textureSample(emissive_tex, emissive_sampler, uv).rgb * params.emissive.rgb;
 
     return vec4<f32>(apply_fog(color, world), base.a);
 }

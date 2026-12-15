@@ -21,5 +21,6 @@ struct Lights {
     ambient: vec4<f32>,
     fog: vec4<f32>,
     count: vec4<u32>,
+    features: vec4<u32>,
     items: array<PointLight, MAX_LIGHTS>,
 }

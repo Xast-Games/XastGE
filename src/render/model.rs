@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     RenderDevice,
-    material::{LitMaps, LitMaterial, LitParams},
+    material::{BlendedLitMaterial, LitMaps, LitMaterial, LitParams},
     registry::RenderRegistry,
     texture::{Texture, TextureDescriptor, TextureHandle},
     types::*,
@@ -37,6 +37,7 @@ pub enum ModelError {
 pub struct GltfModelPiece {
     pub mesh: MeshHandle<Vertex>,
     pub material: LitMaterial,
+    pub blend: bool,
     pub transform: Transform,
     pub lightmap: Option<LightmapMesh>,
 }
@@ -66,6 +67,7 @@ pub fn load_model(
         .materials()
         .map(|material| lit_material(&material, &mut maps, render_device, registry))
         .collect();
+    let blends = document.materials().map(|material| blended(&material)).collect();
     let albedos = match lightmapped {
         true => document.materials().map(|material| material_albedo(&material, &images)).collect(),
         false => Vec::new(),
@@ -77,6 +79,7 @@ pub fn load_model(
         render_device,
         registry,
         materials,
+        blends,
         albedos,
         lightmapped,
         fallback: None,
@@ -96,9 +99,13 @@ pub fn spawn_pieces(pieces: &[GltfModelPiece], parent: EntityView<'_>) {
             .entity()
             .child_of(parent)
             .set(piece.mesh)
-            .set(piece.material.clone())
             .set(piece.transform)
             .set(ModelPiece { index: index as u32 });
+        if piece.blend {
+            entity.set(BlendedLitMaterial { lit: piece.material.clone() });
+        } else {
+            entity.set(piece.material.clone());
+        }
         if let Some(lightmap) = &piece.lightmap {
             entity.set(lightmap.clone());
         }
@@ -111,6 +118,7 @@ struct Loader<'a> {
     render_device: &'a RenderDevice,
     registry: &'a mut RenderRegistry,
     materials: Vec<LitMaterial>,
+    blends: Vec<bool>,
     albedos: Vec<Vec3>,
     lightmapped: bool,
     fallback: Option<LitMaterial>,
@@ -161,6 +169,7 @@ impl Loader<'_> {
             uploaded.push(GltfModelPiece {
                 mesh,
                 material,
+                blend: primitive.material().index().and_then(|i| self.blends.get(i)).copied().unwrap_or(false),
                 transform: Transform::default(),
                 lightmap,
             });
@@ -253,6 +262,7 @@ fn lit_material(
     let normal = maps.get(material.normal_texture().map(|info| info.texture()), MapKind::Data, render_device, registry);
     let roughness = maps.get(pbr.metallic_roughness_texture().map(|info| info.texture()), MapKind::Roughness, render_device, registry);
     let occlusion = maps.get(material.occlusion_texture().map(|info| info.texture()), MapKind::Data, render_device, registry);
+    let emissive = maps.get(material.emissive_texture().map(|info| info.texture()), MapKind::Color, render_device, registry);
 
     let albedo = match albedo {
         Some(albedo) => albedo,
@@ -263,10 +273,30 @@ fn lit_material(
         normal:    normal.unwrap_or(plain.normal),
         roughness: roughness.unwrap_or(plain.roughness),
         occlusion: occlusion.unwrap_or(plain.occlusion),
+        emissive:  emissive.unwrap_or_else(|| registry.white_texture(render_device)),
         ..plain
     };
-    let params = LitParams::new(Vec4::from_array(pbr.base_color_factor()), pbr.roughness_factor());
+    let params = LitParams {
+        emissive: emission(material),
+        cutout:   cutout(material),
+        ..LitParams::new(Vec4::from_array(pbr.base_color_factor()), pbr.roughness_factor())
+    };
     LitMaterial::with_maps(params, maps, render_device, registry)
+}
+
+fn emission(material: &gltf::Material) -> Vec4 {
+    (Vec3::from_array(material.emissive_factor()) * material.emissive_strength().unwrap_or(1.0)).extend(0.0)
+}
+
+fn cutout(material: &gltf::Material) -> f32 {
+    match material.alpha_mode() {
+        gltf::material::AlphaMode::Mask => material.alpha_cutoff().unwrap_or(0.5),
+        _ => 0.0,
+    }
+}
+
+fn blended(material: &gltf::Material) -> bool {
+    material.alpha_mode() == gltf::material::AlphaMode::Blend
 }
 
 fn material_albedo(material: &gltf::Material, images: &[gltf::image::Data]) -> Vec3 {
@@ -456,6 +486,39 @@ mod tests {
         let corner = placed[0].transform_point3(Vec3::new(1.0, 0.0, 1.0));
         assert!((corner - Vec3::new(12.0, 2.0, 2.0)).length() < 1e-5);
         assert!(placed[1].abs_diff_eq(Mat4::from_translation(Vec3::new(-5.0, 0.0, 0.0)), 1e-6));
+    }
+
+    const LOOKS: &str = r#"{
+        "asset": { "version": "2.0" },
+        "extensionsUsed": ["KHR_materials_emissive_strength"],
+        "materials": [
+            { "name": "Plain" },
+            { "name": "Bulb", "emissiveFactor": [1.0, 0.5, 0.25], "extensions": { "KHR_materials_emissive_strength": { "emissiveStrength": 4.0 } } },
+            { "name": "Glass", "alphaMode": "BLEND" },
+            { "name": "Leaf", "alphaMode": "MASK", "alphaCutoff": 0.3 }
+        ]
+    }"#;
+
+    fn looks() -> gltf::Document {
+        gltf::Gltf::from_slice(LOOKS.as_bytes()).expect("materials parse").document
+    }
+
+    #[test]
+    fn emission_is_scaled_by_its_strength() {
+        let document = looks();
+        let emitted: Vec<Vec4> = document.materials().map(|material| emission(&material)).collect();
+
+        assert_eq!(emitted[0], Vec4::ZERO);
+        assert_eq!(emitted[1], Vec4::new(4.0, 2.0, 1.0, 0.0));
+    }
+
+    #[test]
+    fn alpha_modes_pick_blending_or_cutout() {
+        let document = looks();
+        let materials: Vec<gltf::Material> = document.materials().collect();
+
+        assert_eq!(materials.iter().map(blended).collect::<Vec<_>>(), vec![false, false, true, false]);
+        assert_eq!(materials.iter().map(cutout).collect::<Vec<_>>(), vec![0.0, 0.0, 0.0, 0.3]);
     }
 
     #[test]

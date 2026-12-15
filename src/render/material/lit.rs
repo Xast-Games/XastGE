@@ -30,6 +30,7 @@ pub struct LitParams {
     pub cutout: f32,
     pub depth: f32,
     pub _padding: Vec2,
+    pub emissive: Vec4,
 }
 
 impl LitParams {
@@ -42,6 +43,7 @@ impl LitParams {
             cutout: 0.0,
             depth: 0.0,
             _padding: Vec2::ZERO,
+            emissive: Vec4::ZERO,
         }
     }
 
@@ -67,6 +69,7 @@ pub struct LitMaps {
     pub roughness: TextureHandle,
     pub occlusion: TextureHandle,
     pub height: TextureHandle,
+    pub emissive: TextureHandle,
 }
 
 impl LitMaps {
@@ -78,6 +81,7 @@ impl LitMaps {
             roughness: white,
             occlusion: white,
             height:    white,
+            emissive:  registry.black_texture(render_device),
         }
     }
 }
@@ -128,6 +132,7 @@ impl LitMaterial {
 
 impl Material for LitMaterial {
     const LIT: bool = true;
+    const DEPTH_FRAGMENT: Option<&'static str> = Some("prepass");
 
     fn shader() -> ShaderModuleDescriptor<'static> {
         compose("Lit", &[&lit_wgsl(), include_str!("../../../assets/shaders/lit.wgsl")])
@@ -149,6 +154,7 @@ impl Material for LitMaterial {
             .with_texture(&map(TextureFormat::Rgba8Unorm))
             .with_texture(&map(TextureFormat::Rgba8Unorm))
             .with_texture(&map(TextureFormat::Rgba8Unorm))
+            .with_texture(&map(Texture::DEFAULT_FORMAT))
             .build(render_device)
     }
 
@@ -162,6 +168,7 @@ impl Material for LitMaterial {
                 .with_texture(registry.get_texture(self.maps.roughness).unwrap(), usage)
                 .with_texture(registry.get_texture(self.maps.occlusion).unwrap(), usage)
                 .with_texture(registry.get_texture(self.maps.height).unwrap(), usage)
+                .with_texture(registry.get_texture(self.maps.emissive).unwrap(), usage)
                 .build(render_device, &Self::shader_resource_layout(render_device))
         })
     }

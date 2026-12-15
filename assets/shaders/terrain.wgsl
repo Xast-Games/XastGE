@@ -31,7 +31,7 @@ struct VertexInput {
 }
 
 struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) splat: vec4<f32>,
@@ -304,7 +304,7 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     let sun_dir = normalize(light.sun.xyz);
     let sun_color = sun_radiance();
     let n_dot_l = max(dot(normal, sun_dir), 0.0);
-    let shadow = shadow_factor(world, n);
+    let shadow = sun_shadow(world, n, n_dot_l);
 
     let view_dir = normalize(cam_uniform.position - world);
     let half_dir = normalize(sun_dir + view_dir);

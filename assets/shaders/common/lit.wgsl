@@ -16,6 +16,7 @@ struct LightmapFace {
 
 const CASCADE_BLEND: f32 = 0.85;
 const SHADOW_TAPS: u32 = 16u;
+const HARD_TAPS: u32 = 4u;
 const BLOCKER_TAPS: u32 = 12u;
 const GOLDEN_ANGLE: f32 = 2.39996323;
 const MIN_FILTER_TEXELS: f32 = 1.5;
@@ -94,6 +95,16 @@ fn cascade_shadow(cascade: u32, position: vec4<f32>, world: vec3<f32>, n: vec3<f
     let tangent = tan(light.shadows.z);
     let smallest = MIN_FILTER_TEXELS * c.offsets.z;
 
+    if light.shadows.x > 1.5 {
+        let radius = smallest * uv_per_metre;
+        var hard = 0.0;
+        for (var i = 0u; i < HARD_TAPS; i = i + 1u) {
+            let offset = vogel(i, HARD_TAPS, rotation) * radius;
+            hard = hard + textureSampleCompareLevel(shadow_maps, shadow_sampler, position.xy + offset, cascade, receiver + dot(gradient, offset));
+        }
+        return hard / f32(HARD_TAPS);
+    }
+
     let search = max(MAX_BLOCKER_DISTANCE * tangent, smallest) * uv_per_metre;
     var blockers = 0.0;
     var count = 0.0;
@@ -147,6 +158,13 @@ fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
         }
     }
     return 1.0;
+}
+
+fn sun_shadow(world: vec3<f32>, n: vec3<f32>, n_dot_l: f32) -> f32 {
+    if n_dot_l <= 0.0 || light.sun.w <= 0.0 {
+        return 1.0;
+    }
+    return shadow_factor(world, n);
 }
 
 fn sun_radiance() -> vec3<f32> {

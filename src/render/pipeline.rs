@@ -58,6 +58,14 @@ impl Pipeline {
         render_device: &RenderDevice,
         descriptor: &RenderPipelineDescriptor<'_>,
     ) -> Pipeline {
+        Pipeline::new_render_fragment(render_device, descriptor, Some("fragment"))
+    }
+
+    pub fn new_render_fragment(
+        render_device: &RenderDevice,
+        descriptor: &RenderPipelineDescriptor<'_>,
+        fragment: Option<&str>,
+    ) -> Pipeline {
         let shader = render_device.device.create_shader_module(descriptor.shader.clone());
 
         let layout = render_device.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -76,7 +84,16 @@ impl Pipeline {
         let buffers = descriptor.vertex_layout
             .as_ref()
             .map_or(Vec::new(), |l| vec![l.clone()]);
-        
+
+        let targets = descriptor.surface_formats
+            .iter()
+            .map(|format| Some(wgpu::ColorTargetState {
+                format: *format,
+                blend: Some(descriptor.blend_state),
+                write_mask: wgpu::ColorWrites::ALL,
+            }))
+            .collect::<Vec<_>>();
+
         let pipeline = render_device.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(format!("{} Render Pipeline", descriptor.label).as_str()),
             layout: Some(&layout),
@@ -86,17 +103,10 @@ impl Pipeline {
                 buffers: &buffers,
                 compilation_options: PipelineCompilationOptions::default(),
             },
-            fragment: Some(wgpu::FragmentState {
+            fragment: fragment.map(|entry_point| wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fragment"),
-                targets: &descriptor.surface_formats
-                    .iter()
-                    .map(|format| Some(wgpu::ColorTargetState {
-                        format: *format,
-                        blend: Some(descriptor.blend_state),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }))
-                    .collect::<Vec<_>>(),
+                entry_point: Some(entry_point),
+                targets: &targets,
                 compilation_options: PipelineCompilationOptions::default(),
             }),
             primitive: wgpu::PrimitiveState {

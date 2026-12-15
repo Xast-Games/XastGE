@@ -18,7 +18,7 @@ struct VertexInput {
 }
 
 struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
+    @builtin(position) @invariant clip_position: vec4<f32>,
     @location(0) texcoord: vec2<f32>,
     @location(1) frag_pos: vec3<f32>,
     @location(2) normal: vec3<f32>,

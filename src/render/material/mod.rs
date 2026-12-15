@@ -20,6 +20,7 @@ pub use draw::draw_material;
 pub trait Material: ComponentId {
     const LIT: bool = false;
     const CASTS_SHADOWS: bool = true;
+    const DEPTH_FRAGMENT: Option<&'static str> = None;
 
     fn shader() -> ShaderModuleDescriptor<'static>;
 
@@ -102,7 +103,7 @@ mod draw {
     use flecs_ecs::prelude::*;
 
     use crate::{
-        Render, Setup,
+        Render, RenderDepth, Setup,
         app::RenderSlot,
         math::GlobalTransform,
         mesh::MeshHandle,
@@ -147,10 +148,14 @@ mod draw {
             cast_shadows::<M, V>(world);
         }
 
+        if M::depth_write_enabled() {
+            draw_depth::<M, V>(world);
+        }
+
         let cameras = world.query::<&CameraBuffer>()
             .with(PerspectiveCamera::id())
             .build();
-        let drawables = world.query::<(&MeshHandle<V>, &M, &GlobalTransform, Option<&LightmapSlot>)>().build();
+        let mut drawables = world.query::<(&MeshHandle<V>, &M, &GlobalTransform, Option<&LightmapSlot>)>().build();
 
         world.system_named::<(
             &mut RenderSlot,
@@ -159,6 +164,9 @@ mod draw {
         )>(&format!("Draw {material}"))
             .kind(Render)
             .each(move |(slot, registry, lighting)| {
+                if matches!(M::load_op(), LoadOp::Load) && !drawables.is_true() {
+                    return;
+                }
                 let (device, _, ctx) = slot.parts_mut();
                 let canvases: &[&dyn RenderSurface] = &[device.scene_texture()];
                 let mut pass = ctx.render_pass(canvases, device.depth_texture(), Operations {
@@ -185,5 +193,49 @@ mod draw {
         if M::depth_write_enabled() {
             write_motion::<M, V>(world);
         }
+    }
+
+    fn draw_depth<M, V>(world: &World)
+    where
+        M: Material + 'static,
+        V: Send + Sync + 'static,
+    {
+        let cameras = world.query::<&CameraBuffer>()
+            .with(PerspectiveCamera::id())
+            .build();
+        let mut drawables = world.query::<(&MeshHandle<V>, &M, &GlobalTransform, Option<&LightmapSlot>)>().build();
+
+        world.system_named::<(
+            &mut RenderSlot,
+            &RenderRegistry,
+            &Lighting,
+        )>(&format!("Draw {} depth", pretty_type_name::<M>()))
+            .kind(RenderDepth)
+            .each(move |(slot, registry, lighting)| {
+                if !drawables.is_true() {
+                    return;
+                }
+                let (device, _, ctx) = slot.parts_mut();
+                let no_color: &[&dyn RenderSurface] = &[];
+                let mut pass = ctx.render_pass(no_color, device.depth_texture(), Operations {
+                    load:  LoadOp::Load,
+                    store: StoreOp::Store,
+                });
+
+                cameras.each(|camera| {
+                    let lit = [camera.resource(), lighting.resource(), lighting.shadow_resource()];
+                    let globals = if M::LIT { &lit[..] } else { &lit[..1] };
+
+                    drawables.each(|(mesh, material, transform, slot)| {
+                        let instance = InstanceUniform::new(transform, slot);
+                        pass.draw_depth(device, registry, DrawDescriptor {
+                            drawable:                Some(mesh),
+                            instance_data:           Some(&instance),
+                            global_shader_resources: globals,
+                            material,
+                        });
+                    });
+                });
+            });
     }
 }

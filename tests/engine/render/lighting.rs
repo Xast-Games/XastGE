@@ -37,6 +37,23 @@ fn environment_and_lights_are_packed() {
     assert_eq!(uniform.lights[0].position, Vec3::new(1.0, 2.0, 3.0).extend(10.0));
     assert_eq!(uniform.lights[0].color.w, 1000.0 * INTENSITY_SCALE);
     assert_eq!(uniform.lights[0].cone.z, 0.0);
+    assert_eq!(uniform.features.x, 1);
+}
+
+#[test]
+fn parallax_can_be_switched_off() {
+    let flat = LitEnvironment { parallax: false, ..LitEnvironment::default() };
+
+    assert_eq!(LightsUniform::new(&flat, Vec3::ZERO, &[]).features.x, 0);
+}
+
+#[test]
+fn the_shadow_filter_reaches_the_shader() {
+    let filtered = |filter| SunUniform::new(&sun(), &facing(Vec3::Y), &ShadowSettings { filter, ..ShadowSettings::default() }, Vec3::ZERO).shadows.x;
+
+    assert_eq!(filtered(ShadowFilter::Off), 0.0);
+    assert_eq!(filtered(ShadowFilter::Soft), 1.0);
+    assert_eq!(filtered(ShadowFilter::Hard), 2.0);
 }
 
 #[test]
@@ -162,6 +179,7 @@ fn snapping_keeps_the_focus_within_one_texel() {
 #[test]
 fn environment_matches_the_shader_layout() {
     assert_eq!(size_of::<EnvironmentUniform>(), 3 * 16);
+    assert_eq!(size_of::<LightsUniform>(), 4 * 16 + MAX_LIGHTS * size_of::<GpuLight>());
     assert_eq!(size_of::<SunUniform>(), SHADOW_CASCADES * 80 + 3 * 16);
 }
 

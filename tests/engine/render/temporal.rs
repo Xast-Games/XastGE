@@ -1,6 +1,6 @@
 use glam::{Mat4, UVec2, Vec2, Vec3, Vec4};
 use xastge::render::{
-    camera::{JITTER_FRAMES, MainView, jitter, jitter_matrix},
+    camera::{Antialiasing, JITTER_FRAMES, MainView, jitter, jitter_matrix},
     temporal::{MotionView, ResolveUniform},
 };
 
@@ -45,12 +45,24 @@ fn jitter_shifts_the_whole_screen() {
 fn each_view_remembers_the_last_one() {
     let size = UVec2::new(640, 480);
     let first = MainView { view_proj: Mat4::from_scale(Vec3::splat(2.0)), ..MainView::default() };
-    let second = MainView { view_proj: Mat4::from_scale(Vec3::splat(3.0)), ..MainView::default() }.after(&first, size);
+    let second = MainView { view_proj: Mat4::from_scale(Vec3::splat(3.0)), ..MainView::default() }.after(&first, size, &Antialiasing::default());
 
     assert_eq!(second.previous_view_proj, first.view_proj);
     assert_eq!(second.frame, first.frame + 1);
     assert_eq!(second.jitter, jitter(second.frame, size));
     assert_eq!(second.jittered(), jitter_matrix(second.jitter) * second.view_proj);
+}
+
+#[test]
+fn views_hold_still_without_antialiasing() {
+    let size = UVec2::new(640, 480);
+    let first = MainView { frame: 5, ..MainView::default() };
+    let second = MainView { view_proj: Mat4::from_scale(Vec3::splat(3.0)), ..MainView::default() }.after(&first, size, &Antialiasing { enabled: false });
+
+    assert_eq!(second.previous_view_proj, first.view_proj);
+    assert_eq!(second.frame, first.frame);
+    assert_eq!(second.jitter, Vec2::ZERO);
+    assert_eq!(second.noise_rotation(), first.noise_rotation());
 }
 
 #[test]

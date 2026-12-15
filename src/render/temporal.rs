@@ -5,7 +5,7 @@ use glam::{Mat4, UVec2, Vec2};
 use super::{
     RenderDevice, SCENE_FORMAT, VELOCITY_FORMAT, include_wgsl,
     buffer::{BufferHandle, BufferResourceDescriptor},
-    camera::MainView,
+    camera::{Antialiasing, MainView},
     draw_context::DrawContext,
     pass::ComputeDescriptor,
     pipeline::{ComputePipelineDescriptor, Pipeline, RenderPipelineDescriptor},
@@ -215,6 +215,12 @@ impl Temporal {
         }
     }
 
+    pub fn forget(&mut self) {
+        if let Some(history) = self.history.as_mut() {
+            history.valid = false;
+        }
+    }
+
     pub fn resolve(&mut self, render_device: &RenderDevice, registry: &RenderRegistry, ctx: &mut DrawContext, view: &MainView) {
         let size = render_device.size();
         if self.history.as_ref().is_none_or(|history| history.size != size) {
@@ -325,9 +331,14 @@ mod module {
                 &RenderRegistry,
                 &mut Temporal,
                 &MainView,
+                &Antialiasing,
             )>("Resolve temporal antialiasing")
                 .kind(RenderPostProcess)
-                .each(|(slot, registry, temporal, view)| {
+                .each(|(slot, registry, temporal, view, antialiasing)| {
+                    if !antialiasing.enabled {
+                        temporal.forget();
+                        return;
+                    }
                     let (device, _, ctx) = slot.parts_mut();
                     temporal.resolve(device, registry, ctx, view);
                 });
@@ -354,7 +365,7 @@ mod module {
     {
         world.import::<TemporalModule>();
 
-        let drawables = world.query::<(&MeshHandle<V>, &M, &GlobalTransform, Option<&PreviousTransform>)>().build();
+        let mut drawables = world.query::<(&MeshHandle<V>, &M, &GlobalTransform, Option<&PreviousTransform>)>().build();
         let name = format!("Write {} motion", pretty_type_name::<M>());
         let mut pipeline = None;
 
@@ -362,9 +373,13 @@ mod module {
             &mut RenderSlot,
             &RenderRegistry,
             &Temporal,
+            &Antialiasing,
         )>(&name)
             .kind(Render)
-            .each(move |(slot, registry, temporal)| {
+            .each(move |(slot, registry, temporal, antialiasing)| {
+                if !antialiasing.enabled || !drawables.is_true() {
+                    return;
+                }
                 let Some(layout) = M::vertex_layout() else {
                     return;
                 };
