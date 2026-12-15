@@ -20,18 +20,24 @@ pub struct LightmapSettings {
     pub max_size: u32,
     pub samples: u32,
     pub bounces: u32,
+    pub occlusion_scale: u32,
+    pub occlusion_radius: f32,
+    pub occlusion_samples: u32,
 }
 
 impl Default for LightmapSettings {
     fn default() -> Self {
         LightmapSettings {
-            texel:           0.1,
-            model_texel:     0.025,
-            gutter:          2,
-            max_face_texels: 1024,
-            max_size:        8192,
-            samples:         512,
-            bounces:         3,
+            texel:             0.1,
+            model_texel:       0.025,
+            gutter:            2,
+            max_face_texels:   1024,
+            max_size:          8192,
+            samples:           512,
+            bounces:           3,
+            occlusion_scale:   4,
+            occlusion_radius:  0.5,
+            occlusion_samples: 64,
         }
     }
 }

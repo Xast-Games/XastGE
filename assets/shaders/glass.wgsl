@@ -56,10 +56,10 @@ fn refracted(input: VertexOutput, @builtin(front_facing) front: bool) -> @locati
     var glint = vec3<f32>(0.0);
     if input.lightmap.x >= 0.0 {
         let baked = baked_light(input.lightmap);
-        ambient = bent_light(baked, n, surface);
+        ambient = bent_light(baked, n, surface) * baked.detail;
         let strength = length(baked.toward);
         if strength > 1e-3 {
-            glint = baked.light * strength * blinn(n, baked.toward / strength, v, roughness);
+            glint = baked.light * strength * blinn(n, baked.toward / strength, v, roughness) * baked.detail;
         }
     }
 

@@ -10,7 +10,7 @@ use xastge::{
     lightmap::*,
     math::GlobalTransform,
     mesh::{CUBOID_FACES, Mesh, Vertex},
-    render::lighting::{GpuLight, LIGHTMAP_FACES, LightmapFace},
+    render::lighting::{GpuLight, LIGHTMAP_FACES, LightmapFace, encode_detail_occlusion},
     task::Task,
     unwrap::Unwrapped,
 };
@@ -495,6 +495,42 @@ fn baking_fills_the_atlas() {
     let at = (uv_of(&baked.faces[2], Vec3::new(0.0, 0.1, 0.0)) * baked.size.as_vec2()).as_uvec2();
     let top = baked.texels[(at.y * baked.size.x + at.x) as usize];
     assert!((top - Vec3::ONE).abs().max_element() < 1e-3, "{top}");
+
+    let occlusion = &baked.occlusion;
+    assert_eq!(occlusion.size, baked.size * settings.occlusion_scale);
+    assert_eq!(occlusion.texels.len(), occlusion.size.element_product() as usize);
+    let fine = (uv_of(&baked.faces[2], Vec3::new(0.0, 0.1, 0.0)) * occlusion.size.as_vec2()).as_uvec2();
+    assert_eq!(occlusion.texels[(fine.y * occlusion.size.x + fine.x) as usize], encode_detail_occlusion(1.0));
+}
+
+#[test]
+fn detail_keeps_what_the_lightmap_already_shows() {
+    let ratios = detail_ratios(UVec2::new(8, 4), 4, &[0.6; 32]);
+
+    assert!(ratios.iter().all(|ratio| (ratio - 1.0).abs() < 1e-5), "{ratios:?}");
+}
+
+#[test]
+fn detail_darkens_a_crease_finer_than_a_texel() {
+    let mut open = vec![1.0; 16];
+    open[5] = 0.2;
+
+    let ratios = detail_ratios(UVec2::new(4, 4), 4, &open);
+
+    assert!(ratios[5] < 0.3, "{}", ratios[5]);
+    assert!(ratios[0] > 1.0, "{}", ratios[0]);
+}
+
+#[test]
+fn a_low_roof_closes_the_detail_rays() {
+    let roof = block(Vec3::new(20.0, 0.2, 20.0), Vec3::new(0.0, 0.2, 0.0), Vec3::ZERO);
+    let covered = Tracer::new(&[roof], SkyCapture::uniform(Vec3::ONE), SunLight::none(), &[])
+        .openness(Vec3::ZERO, Vec3::Y, &settings(), 7)
+        .expect("The roof faces down");
+    let open = open().openness(Vec3::ZERO, Vec3::Y, &settings(), 7).expect("Nothing is in the way");
+
+    assert_eq!(open, 1.0);
+    assert!(covered < 0.5, "{covered}");
 }
 
 #[test]
@@ -691,6 +727,7 @@ fn lightmap_files_round_trip() {
     let files = LightmapFiles::beside(&dir.join("scene.gltf"));
     assert_eq!(files.image, dir.join("scene.lightmap.hdr"));
     assert_eq!(files.directions, dir.join("scene.lightmap.dir.png"));
+    assert_eq!(files.occlusion, dir.join("scene.lightmap.ao.png"));
     assert_eq!(files.manifest, dir.join("scene.lightmap.json"));
 
     let record = LightmapFace {
@@ -702,6 +739,10 @@ fn lightmap_files_round_trip() {
         size:        UVec2::new(2, 1),
         texels:      vec![Vec3::new(0.5, 1.0, 2.0), Vec3::new(0.25, 0.0, 4.0)],
         directions:  vec![Vec3::new(0.0, 0.8, 0.0), Vec3::new(-0.5, 0.25, 0.0)],
+        occlusion:   DetailOcclusion {
+            size:   UVec2::new(4, 2),
+            texels: vec![0, 64, 127, 255, 10, 20, 30, 40],
+        },
         keys:        vec!["scene.gltf/floor".to_owned()],
         faces:       vec![record; LIGHTMAP_FACES],
         fingerprint: 0xdead_beef,
@@ -710,7 +751,12 @@ fn lightmap_files_round_trip() {
     save(&files, &baked, 0.1).expect("Lightmap saves");
     let loaded = load(&files).expect("Lightmap loads").expect("Lightmap exists");
     let missing = load(&LightmapFiles::beside(&dir.join("missing.gltf"))).expect("Missing files are not an error");
+    std::fs::remove_file(&files.occlusion).expect("Occlusion was written");
+    let older = load(&files).expect("Lightmaps without occlusion load").expect("Lightmap exists");
     std::fs::remove_dir_all(&dir).ok();
+
+    assert_eq!(loaded.occlusion, baked.occlusion);
+    assert_eq!(older.occlusion, DetailOcclusion::neutral());
 
     assert_eq!(loaded.size, baked.size);
     assert_eq!(loaded.keys, baked.keys);

@@ -5,12 +5,12 @@ use std::{
 };
 
 use glam::{UVec2, Vec3, Vec4};
-use image::{Rgb, RgbaImage, codecs::hdr::HdrEncoder};
+use image::{ExtendedColorType, Rgb, RgbaImage, codecs::hdr::HdrEncoder};
 use serde::{Deserialize, Serialize};
 
 use crate::render::lighting::{LIGHTMAP_FACES, LightmapFace};
 
-use super::bake::Baked;
+use super::bake::{Baked, DetailOcclusion};
 
 pub const LIGHTMAP_VERSION: u32 = 2;
 
@@ -18,6 +18,7 @@ pub const LIGHTMAP_VERSION: u32 = 2;
 pub struct LightmapFiles {
     pub image: PathBuf,
     pub directions: PathBuf,
+    pub occlusion: PathBuf,
     pub manifest: PathBuf,
 }
 
@@ -26,6 +27,7 @@ impl LightmapFiles {
         LightmapFiles {
             image:      scene.with_extension("lightmap.hdr"),
             directions: scene.with_extension("lightmap.dir.png"),
+            occlusion:  scene.with_extension("lightmap.ao.png"),
             manifest:   scene.with_extension("lightmap.json"),
         }
     }
@@ -56,6 +58,9 @@ pub fn save(files: &LightmapFiles, baked: &Baked, texel: f32) -> Result<(), Stri
         .ok_or_else(|| "Lightmap directions do not match the lightmap size".to_owned())?
         .save(&files.directions)
         .map_err(|e| format!("Cannot write `{}`: {e}", files.directions.display()))?;
+    let occlusion = &baked.occlusion;
+    image::save_buffer(&files.occlusion, &occlusion.texels, occlusion.size.x, occlusion.size.y, ExtendedColorType::L8)
+        .map_err(|e| format!("Cannot write `{}`: {e}", files.occlusion.display()))?;
 
     let manifest = Manifest {
         version:     LIGHTMAP_VERSION,
@@ -97,6 +102,7 @@ pub fn load(files: &LightmapFiles) -> Result<Option<Baked>, String> {
     if UVec2::new(directions.width(), directions.height()) != manifest.size {
         return Err(format!("`{}` does not match its manifest size", files.directions.display()));
     }
+    let occlusion = load_occlusion(&files.occlusion, manifest.size)?;
 
     let mut keys = Vec::with_capacity(manifest.instances.len());
     let mut faces = Vec::with_capacity(manifest.instances.len() * LIGHTMAP_FACES);
@@ -112,10 +118,29 @@ pub fn load(files: &LightmapFiles) -> Result<Option<Baked>, String> {
         size:        manifest.size,
         texels:      image.pixels().map(|pixel| Vec3::from_array(pixel.0)).collect(),
         directions:  directions.pixels().map(|pixel| decode_direction(pixel.0)).collect(),
+        occlusion,
         keys,
         faces,
         fingerprint: u64::from_str_radix(&manifest.fingerprint, 16).unwrap_or_default(),
     }))
+}
+
+fn load_occlusion(path: &Path, size: UVec2) -> Result<DetailOcclusion, String> {
+    if !path.exists() {
+        return Ok(DetailOcclusion::neutral());
+    }
+    let image = image::open(path)
+        .map_err(|e| format!("Cannot load `{}`: {e}", path.display()))?
+        .to_luma8();
+    let found = UVec2::new(image.width(), image.height());
+    let scale = found.x / size.x.max(1);
+    if scale == 0 || found != size * scale {
+        return Err(format!("`{}` is not a whole multiple of the lightmap size", path.display()));
+    }
+    Ok(DetailOcclusion {
+        size:   found,
+        texels: image.into_raw(),
+    })
 }
 
 pub fn encode_directions(directions: &[Vec3]) -> Vec<u8> {

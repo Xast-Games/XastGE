@@ -230,10 +230,10 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> @locatio
     var glint = vec3<f32>(0.0);
     if input.lightmap.x >= 0.0 {
         let baked = baked_light(input.lightmap);
-        ambient = bent_light(baked, n, surface) * occlusion;
+        ambient = bent_light(baked, n, surface) * occlusion * baked.detail;
         let strength = length(baked.toward);
         if strength > 1e-3 {
-            glint = baked.light * strength * blinn(n, baked.toward / strength, v, roughness) * occlusion;
+            glint = baked.light * strength * blinn(n, baked.toward / strength, v, roughness) * occlusion * baked.detail;
         }
     }
 

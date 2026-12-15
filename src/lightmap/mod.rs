@@ -30,8 +30,8 @@ use crate::{
 };
 
 pub use bake::{
-    BakeScene, Baked, Gathered, MeshReceiver, Occluder, Receiver, SUN_DIFFUSE, SunLight, Tracer, bake, cosine_direction, fill_invalid,
-    hammersley, with_gutter,
+    BakeScene, Baked, DetailOcclusion, Gathered, MeshReceiver, Occluder, Receiver, SUN_DIFFUSE, SunLight, Tracer, bake, cosine_direction,
+    detail_ratios, fill_invalid, hammersley, with_gutter,
 };
 pub use denoise::{Chart, ChartShape, Plane, Surfel, denoise};
 pub use file::{LIGHTMAP_VERSION, LightmapFiles, encode_directions, fingerprint, load, save};
@@ -126,7 +126,9 @@ impl Lightmapper {
         texture.write_bytes(render_device, &encode_rgba16f(&baked.texels), 8);
         let directions = Lighting::lightmap_direction_texture(render_device, baked.size);
         directions.write_bytes(render_device, &encode_directions(&baked.directions), 4);
-        lighting.set_lightmap(render_device, registry, texture, directions, &baked.faces);
+        let occlusion = Lighting::lightmap_occlusion_texture(render_device, baked.occlusion.size);
+        occlusion.write_bytes(render_device, &baked.occlusion.texels, 1);
+        lighting.set_lightmap(render_device, registry, texture, directions, occlusion, &baked.faces);
 
         self.installed = Some(Installed {
             size:        baked.size,

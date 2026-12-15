@@ -35,6 +35,8 @@ const MAX_SLOPE: f32 = 4.0;
 @group(2) @binding(7) var<storage, read> lightmap_faces: array<LightmapFace>;
 @group(2) @binding(8) var lightmap_directions: texture_2d<f32>;
 @group(2) @binding(9) var lightmap_directions_sampler: sampler;
+@group(2) @binding(10) var lightmap_occlusion: texture_2d<f32>;
+@group(2) @binding(11) var lightmap_occlusion_sampler: sampler;
 @group(3) @binding(0) var shadow_maps: texture_depth_2d_array;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
 
@@ -173,6 +175,7 @@ fn sun_radiance() -> vec3<f32> {
 
 const BENT_FLOOR: f32 = 0.05;
 const BENT_LIMIT: f32 = 4.0;
+const DETAIL_OCCLUSION_SCALE: f32 = 255.0 / 127.0;
 
 fn ambient_light(n: vec3<f32>, occlusion: f32) -> vec3<f32> {
     return mix(environment.ground.rgb, environment.sky.rgb, n.y * 0.5 + 0.5) * lights.ambient.x * occlusion;
@@ -203,12 +206,17 @@ fn lightmap_uv(position: vec3<f32>, normal: vec3<f32>, unwrapped: vec2<f32>) -> 
 struct Baked {
     light: vec3<f32>,
     toward: vec3<f32>,
+    detail: f32,
 }
 
 fn baked_light(uv: vec2<f32>) -> Baked {
     let light = textureSampleLevel(lightmap, lightmap_sampler, uv, 0.0).rgb * lights.ambient.x;
     let toward = textureSampleLevel(lightmap_directions, lightmap_directions_sampler, uv, 0.0).xyz * 2.0 - 1.0;
-    return Baked(light, toward);
+    var detail = 1.0;
+    if lights.features.y != 0u {
+        detail = textureSampleLevel(lightmap_occlusion, lightmap_occlusion_sampler, uv, 0.0).r * DETAIL_OCCLUSION_SCALE;
+    }
+    return Baked(light, toward, detail);
 }
 
 fn bent_light(baked: Baked, n: vec3<f32>, surface: vec3<f32>) -> vec3<f32> {

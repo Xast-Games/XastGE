@@ -16,7 +16,7 @@ use rayon::prelude::*;
 
 use crate::{
     mesh::{CUBOID_FACES, Mesh, Vertex},
-    render::lighting::{GpuLight, LightmapFace},
+    render::lighting::{GpuLight, LightmapFace, encode_detail_occlusion},
     task::TaskContext,
     unwrap::Unwrapped,
 };
@@ -35,6 +35,10 @@ const LAMP_RADIUS: f32 = 0.05;
 const REACH: f32 = 10_000.0;
 const INVALID_SHARE: f32 = 0.25;
 const ALBEDO_LIMIT: f32 = 0.95;
+const OCCLUSION_FLOOR: f32 = 0.02;
+const LIGHT_SHARE: f32 = 0.6;
+const DENOISED: f32 = 0.65;
+const OCCLUSION_SHARE: f32 = 0.33;
 pub(super) const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -210,10 +214,26 @@ pub struct BakeScene {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct DetailOcclusion {
+    pub size: UVec2,
+    pub texels: Vec<u8>,
+}
+
+impl DetailOcclusion {
+    pub fn neutral() -> DetailOcclusion {
+        DetailOcclusion {
+            size:   UVec2::ONE,
+            texels: vec![encode_detail_occlusion(1.0)],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Baked {
     pub size: UVec2,
     pub texels: Vec<Vec3>,
     pub directions: Vec<Vec3>,
+    pub occlusion: DetailOcclusion,
     pub keys: Vec<String>,
     pub faces: Vec<LightmapFace>,
     pub fingerprint: u64,
@@ -327,7 +347,7 @@ impl Tracer {
         let mut radiance = Vec3::ZERO;
         let mut hits = 0;
         loop {
-            match self.trace(origin, dir) {
+            match self.trace(origin, dir, REACH) {
                 Trace::Sky => return Some(radiance + through * self.sky.radiance(dir)),
                 Trace::Back => return (hits > 0).then_some(radiance),
                 Trace::Surface(hit) => {
@@ -344,11 +364,33 @@ impl Tracer {
         }
     }
 
-    fn trace(&self, origin: Vec3, dir: Vec3) -> Trace {
+    pub fn openness(&self, point: Vec3, normal: Vec3, settings: &LightmapSettings, seed: u32) -> Option<f32> {
+        let samples = settings.occlusion_samples.max(1);
+        let radius = settings.occlusion_radius.max(1e-3);
+        let mut rng = Pcg::new(seed);
+        let rotation = Vec2::new(rng.next(), rng.next());
+        let origin = point + normal * RAY_OFFSET;
+
+        let mut open = 0.0;
+        let mut back = 0;
+        for i in 0..samples {
+            let towards = cosine_direction((hammersley(i, samples) + rotation).fract(), normal);
+            match self.trace(origin, towards, radius) {
+                Trace::Sky => open += 1.0,
+                Trace::Surface(hit) => open += (hit.point.distance(origin) / radius).min(1.0),
+                Trace::Back => back += 1,
+            }
+        }
+
+        let count = samples as f32;
+        (back as f32 <= count * INVALID_SHARE).then(|| open / (samples - back) as f32)
+    }
+
+    fn trace(&self, origin: Vec3, dir: Vec3, reach: f32) -> Trace {
         let Some(mesh) = &self.mesh else {
             return Trace::Sky;
         };
-        let Some(hit) = mesh.cast_local_ray_and_get_normal(&Ray::new(origin, dir), REACH, false) else {
+        let Some(hit) = mesh.cast_local_ray_and_get_normal(&Ray::new(origin, dir), reach, false) else {
             return Trace::Sky;
         };
         let FeatureId::Face(face) = hit.feature else {
@@ -470,7 +512,7 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
 
             let area = texels.len();
             let finished = done.fetch_add(area, Ordering::Relaxed) + area;
-            ctx.report(finished as f32 / total as f32 * 0.95);
+            ctx.report(finished as f32 / total as f32 * LIGHT_SHARE);
             Some(fill_invalid(size, texels))
         })
         .collect();
@@ -478,25 +520,24 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
         return Err("Lightmap bake was cancelled".to_owned());
     };
     let smooth = denoise(&charts, gathered, settings.texel, &tracer);
-    ctx.report(0.99);
+    ctx.report(DENOISED);
 
     let mut atlas = vec![Gathered::default(); layout.size.element_product() as usize];
     for ((job, chart), texels) in jobs.iter().zip(&charts).zip(smooth) {
         let texels = regrow(chart, texels);
         let block = with_gutter(job.rect.size, &texels, settings.gutter);
-        let padded = job.rect.size + UVec2::splat(2 * settings.gutter);
-        let corner = job.rect.origin - UVec2::splat(settings.gutter);
-        for y in 0..padded.y {
-            let row = ((corner.y + y) * layout.size.x + corner.x) as usize;
-            let source = (y * padded.x) as usize;
-            atlas[row..row + padded.x as usize].copy_from_slice(&block[source..source + padded.x as usize]);
-        }
+        place(&mut atlas, layout.size.x, job.rect, settings.gutter, &block);
     }
+
+    let Some(occlusion) = detail_occlusion(scene, &tracer, &layout, &jobs, settings, ctx) else {
+        return Err("Lightmap bake was cancelled".to_owned());
+    };
 
     Ok(Baked {
         size:        layout.size,
         texels:      atlas.iter().map(|texel| texel.radiance).collect(),
         directions:  atlas.iter().map(Gathered::toward).collect(),
+        occlusion,
         keys:        scene.receivers
             .iter()
             .map(|receiver| receiver.key.clone())
@@ -505,6 +546,108 @@ pub fn bake(scene: &BakeScene, sky: SkyCapture, settings: &LightmapSettings, ctx
         faces:       layout.faces(&shapes),
         fingerprint: scene.fingerprint,
     })
+}
+
+fn detail_occlusion(
+    scene: &BakeScene,
+    tracer: &Tracer,
+    layout: &LightmapLayout,
+    jobs: &[FaceJob],
+    settings: &LightmapSettings,
+    ctx: &TaskContext<'_>,
+) -> Option<DetailOcclusion> {
+    let scale = (settings.max_size / layout.size.max_element().max(1)).clamp(1, settings.occlusion_scale.max(1));
+    let size = layout.size * scale;
+    let gutter = settings.gutter * scale;
+    let total: usize = jobs.iter().map(|job| (job.rect.size * scale).element_product() as usize).sum::<usize>().max(1);
+    let done = AtomicUsize::new(0);
+
+    let blocks: Option<Vec<Vec<u8>>> = jobs
+        .par_iter()
+        .map(|job| {
+            if ctx.is_cancelled() {
+                return None;
+            }
+            let fine = job.rect.size * scale;
+            let chart = match scene.receivers.get(job.owner) {
+                Some(receiver) => receiver.chart(job.face, fine),
+                None => scene.meshes[job.owner - scene.receivers.len()].chart(fine),
+            };
+            let mut open = Vec::with_capacity(chart.area());
+            for y in 0..fine.y {
+                for x in 0..fine.x {
+                    let at = job.rect.origin * scale + UVec2::new(x, y);
+                    let seed = at.y * size.x + at.x;
+                    open.push(
+                        chart.surfel(IVec2::new(x as i32, y as i32))
+                            .and_then(|surfel| tracer.openness(surfel.point, surfel.normal, settings, seed)),
+                    );
+                }
+            }
+
+            let area = open.len();
+            let finished = done.fetch_add(area, Ordering::Relaxed) + area;
+            ctx.report(DENOISED + finished as f32 / total as f32 * OCCLUSION_SHARE);
+            let ratios = detail_ratios(fine, scale, &fill_invalid(fine, open));
+            Some(with_gutter(fine, &ratios, gutter).into_iter().map(encode_detail_occlusion).collect())
+        })
+        .collect();
+    let blocks = blocks.filter(|_| !ctx.is_cancelled())?;
+
+    let mut texels = vec![encode_detail_occlusion(1.0); size.element_product() as usize];
+    for (job, block) in jobs.iter().zip(blocks) {
+        let rect = FaceRect {
+            origin: job.rect.origin * scale,
+            size:   job.rect.size * scale,
+        };
+        place(&mut texels, size.x, rect, gutter, &block);
+    }
+    Some(DetailOcclusion { size, texels })
+}
+
+pub fn detail_ratios(size: UVec2, scale: u32, open: &[f32]) -> Vec<f32> {
+    let coarse_size = (size / scale).max(UVec2::ONE);
+    let mut coarse = vec![0.0; coarse_size.element_product() as usize];
+    for y in 0..size.y {
+        for x in 0..size.x {
+            let cell = (y / scale).min(coarse_size.y - 1) * coarse_size.x + (x / scale).min(coarse_size.x - 1);
+            coarse[cell as usize] += open[(y * size.x + x) as usize];
+        }
+    }
+    let block = (scale * scale) as f32;
+    coarse.iter_mut().for_each(|value| *value /= block);
+
+    let mut ratios = Vec::with_capacity(open.len());
+    for y in 0..size.y {
+        for x in 0..size.x {
+            let at = (Vec2::new(x as f32, y as f32) + 0.5) / scale as f32 - 0.5;
+            let smeared = bilinear(&coarse, coarse_size, at);
+            ratios.push(open[(y * size.x + x) as usize] / smeared.max(OCCLUSION_FLOOR));
+        }
+    }
+    ratios
+}
+
+fn bilinear(values: &[f32], size: UVec2, at: Vec2) -> f32 {
+    let at = at.clamp(Vec2::ZERO, (size - 1).as_vec2());
+    let low = at.floor();
+    let f = at - low;
+    let low = low.as_uvec2();
+    let high = (low + 1).min(size - 1);
+    let value = |x: u32, y: u32| values[(y * size.x + x) as usize];
+    let upper = value(low.x, low.y) * (1.0 - f.x) + value(high.x, low.y) * f.x;
+    let lower = value(low.x, high.y) * (1.0 - f.x) + value(high.x, high.y) * f.x;
+    upper * (1.0 - f.y) + lower * f.y
+}
+
+fn place<T: Copy>(atlas: &mut [T], width: u32, rect: FaceRect, gutter: u32, block: &[T]) {
+    let padded = rect.size + UVec2::splat(2 * gutter);
+    let corner = rect.origin - UVec2::splat(gutter);
+    for y in 0..padded.y {
+        let row = ((corner.y + y) * width + corner.x) as usize;
+        let source = (y * padded.x) as usize;
+        atlas[row..row + padded.x as usize].copy_from_slice(&block[source..source + padded.x as usize]);
+    }
 }
 
 fn regrow(chart: &Chart, texels: Vec<Gathered>) -> Vec<Gathered> {

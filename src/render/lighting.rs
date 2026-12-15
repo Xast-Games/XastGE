@@ -29,6 +29,12 @@ pub const SKY_VIEW_SIZE: UVec2 = UVec2::new(192, 108);
 pub const SKY_VIEW_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 pub const LIGHTMAP_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 pub const LIGHTMAP_DIRECTION_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+pub const LIGHTMAP_OCCLUSION_FORMAT: TextureFormat = TextureFormat::R8Unorm;
+pub const LIGHTMAP_OCCLUSION_ONE: f32 = 127.0;
+
+pub fn encode_detail_occlusion(ratio: f32) -> u8 {
+    (ratio * LIGHTMAP_OCCLUSION_ONE).round().clamp(0.0, 255.0) as u8
+}
 pub const LIGHTMAP_FACES: usize = 6;
 pub const NO_LIGHTMAP: u32 = u32::MAX;
 
@@ -99,16 +105,18 @@ pub struct LitEnvironment {
     pub fog_height: f32,
     pub fog_falloff: f32,
     pub parallax: bool,
+    pub detail_occlusion: bool,
 }
 
 impl Default for LitEnvironment {
     fn default() -> Self {
         LitEnvironment {
-            ambient:     1.0,
-            fog_density: 0.00012,
-            fog_height:  0.0,
-            fog_falloff: 0.0,
-            parallax:    true,
+            ambient:          1.0,
+            fog_density:      0.00012,
+            fog_height:       0.0,
+            fog_falloff:      0.0,
+            parallax:         true,
+            detail_occlusion: true,
         }
     }
 }
@@ -276,7 +284,7 @@ impl LightsUniform {
         uniform.ambient = Vec4::new(environment.ambient, 0.0, 0.0, 0.0);
         uniform.fog = Vec4::new(environment.fog_density, environment.fog_height, environment.fog_falloff, 0.0);
         uniform.count = UVec4::new(nearest.len() as u32, 0, 0, 0);
-        uniform.features = UVec4::new(environment.parallax as u32, 0, 0, 0);
+        uniform.features = UVec4::new(environment.parallax as u32, environment.detail_occlusion as u32, 0, 0);
         for (slot, (light, transform)) in uniform.lights.iter_mut().zip(nearest) {
             *slot = GpuLight::new(light, transform);
         }
@@ -327,6 +335,7 @@ pub struct Lighting {
     sky_view: Texture,
     lightmap: Texture,
     lightmap_directions: Texture,
+    lightmap_occlusion: Texture,
     sun: BufferHandle,
     lights: BufferHandle,
     environment: BufferHandle,
@@ -370,6 +379,8 @@ impl Lighting {
         let lightmap = Lighting::lightmap_texture(render_device, UVec2::ONE);
         let lightmap_directions = Lighting::lightmap_direction_texture(render_device, UVec2::ONE);
         lightmap_directions.write_bytes(render_device, &[128, 128, 128, 255], 4);
+        let lightmap_occlusion = Lighting::lightmap_occlusion_texture(render_device, UVec2::ONE);
+        lightmap_occlusion.write_bytes(render_device, &[encode_detail_occlusion(1.0)], 1);
         let lightmap_faces = registry.new_buffer::<LightmapFace>(render_device, 1, BufferUsages::STORAGE);
 
         let resource = Lighting::resource_of(
@@ -377,7 +388,7 @@ impl Lighting {
             registry,
             [sun, lights, environment, lightmap_faces],
             &sky_view,
-            [&lightmap, &lightmap_directions],
+            [&lightmap, &lightmap_directions, &lightmap_occlusion],
         );
         let shadow_resource = ShaderResource::builder()
             .with_texture(&shadow_map, TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER)
@@ -388,6 +399,7 @@ impl Lighting {
             sky_view,
             lightmap,
             lightmap_directions,
+            lightmap_occlusion,
             sun,
             lights,
             environment,
@@ -434,6 +446,14 @@ impl Lighting {
                 view_dimension:       TextureViewDimension::D2,
                 format:               LIGHTMAP_DIRECTION_FORMAT,
             })
+            .with_texture(&TextureResourceDescriptor {
+                usage:                TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER,
+                sample_type:          Some(TextureSampleType::Float { filterable: true }),
+                sampler_binding_type: Some(SamplerBindingType::Filtering),
+                dimension:            TextureDimension::D2,
+                view_dimension:       TextureViewDimension::D2,
+                format:               LIGHTMAP_OCCLUSION_FORMAT,
+            })
             .build(render_device)
     }
 
@@ -457,14 +477,24 @@ impl Lighting {
         })
     }
 
+    pub fn lightmap_occlusion_texture(render_device: &RenderDevice, size: UVec2) -> Texture {
+        Texture::new(render_device, TextureDescriptor {
+            width:  size.x,
+            height: size.y,
+            format: LIGHTMAP_OCCLUSION_FORMAT,
+            label:  "Lightmap occlusion".to_owned(),
+            ..Default::default()
+        })
+    }
+
     fn resource_of(
         render_device: &RenderDevice,
         registry: &RenderRegistry,
         buffers: [BufferHandle; 4],
         sky_view: &Texture,
-        lightmaps: [&Texture; 2],
+        lightmaps: [&Texture; 3],
     ) -> ShaderResource {
-        let [lightmap, directions] = lightmaps;
+        let [lightmap, directions, occlusion] = lightmaps;
         let [sun, lights, environment, faces] = buffers.map(|handle| registry.get_buffer(handle).expect("Lighting owns its buffers"));
         let sampled = TextureResourceUsage::TEXTURE | TextureResourceUsage::SAMPLER;
         ShaderResource::builder()
@@ -475,6 +505,7 @@ impl Lighting {
             .with_texture(lightmap, sampled)
             .with_buffer(faces)
             .with_texture(directions, sampled)
+            .with_texture(occlusion, sampled)
             .build(render_device, &Lighting::layout(render_device))
     }
 
@@ -484,6 +515,7 @@ impl Lighting {
         registry: &mut RenderRegistry,
         lightmap: Texture,
         directions: Texture,
+        occlusion: Texture,
         faces: &[LightmapFace],
     ) {
         let zero = [LightmapFace::zeroed()];
@@ -498,12 +530,13 @@ impl Lighting {
         self.lightmap_faces = buffer;
         self.lightmap = lightmap;
         self.lightmap_directions = directions;
+        self.lightmap_occlusion = occlusion;
         self.resource = Lighting::resource_of(
             render_device,
             registry,
             [self.sun, self.lights, self.environment, self.lightmap_faces],
             &self.sky_view,
-            [&self.lightmap, &self.lightmap_directions],
+            [&self.lightmap, &self.lightmap_directions, &self.lightmap_occlusion],
         );
     }
 

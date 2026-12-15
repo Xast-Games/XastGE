@@ -48,6 +48,14 @@ fn parallax_can_be_switched_off() {
 }
 
 #[test]
+fn detail_occlusion_can_be_switched_off() {
+    let plain = LitEnvironment { detail_occlusion: false, ..LitEnvironment::default() };
+
+    assert_eq!(LightsUniform::new(&LitEnvironment::default(), Vec3::ZERO, &[]).features.y, 1);
+    assert_eq!(LightsUniform::new(&plain, Vec3::ZERO, &[]).features.y, 0);
+}
+
+#[test]
 fn the_shadow_filter_reaches_the_shader() {
     let filtered = |filter| SunUniform::new(&sun(), &facing(Vec3::Y), &ShadowSettings { filter, ..ShadowSettings::default() }, Vec3::ZERO).shadows.x;
 
