@@ -683,7 +683,7 @@ mod module {
                     sources.each(|(light, transform)| lights.push((*light, *transform)));
                     let lights = LightsUniform::new(environment, view.position, &lights);
 
-                    let (device, _, ctx) = slot.parts_mut();
+                    let (device, ctx) = slot.parts_mut();
                     lighting.write(device, registry, &sun, &lights);
                     if lighting.casts_shadows() {
                         for layer in lighting.shadow_layers() {
@@ -719,7 +719,7 @@ mod module {
                     return;
                 };
 
-                let (device, _, ctx) = slot.parts_mut();
+                let (device, ctx) = slot.parts_mut();
                 let pipeline = pipeline.get_or_insert_with(|| shadow_pipeline(device, layout));
 
                 let no_color: &[&dyn RenderSurface] = &[];
@@ -767,7 +767,7 @@ mod module {
         let Some(indices) = mesh.index_buffer().and_then(|h| registry.get_buffer(h)) else {
             return;
         };
-        pass.set_push_constants(&ShadowCaster {
+        pass.set_immediates(&ShadowCaster {
             transform: transform.matrix(),
             cascade:   UVec4::new(cascade, 0, 0, 0),
         });

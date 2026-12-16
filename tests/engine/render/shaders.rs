@@ -18,7 +18,7 @@ fn validate(descriptor: ShaderModuleDescriptor<'static>) -> Module {
         panic!("{label} is not WGSL");
     };
     let module = wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{label}:\n{}", e.emit_to_string(&source)));
-    Validator::new(ValidationFlags::all(), Capabilities::PUSH_CONSTANT)
+    Validator::new(ValidationFlags::all(), Capabilities::IMMEDIATES)
         .validate(&module)
         .unwrap_or_else(|e| panic!("{label}:\n{}", e.emit_to_string(&source)));
     module

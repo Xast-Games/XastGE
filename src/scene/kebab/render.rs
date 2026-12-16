@@ -498,7 +498,7 @@ fn surface_texture(format: TextureFormat, columns: AddressMode, rows: AddressMod
         label:          "Surface".to_owned(),
         format,
         filter:         FilterMode::Linear,
-        mipmap_filter:  FilterMode::Linear,
+        mipmap_filter:  MipmapFilterMode::Linear,
         address_mode_u: columns,
         address_mode_v: rows,
         anisotropy:     8,

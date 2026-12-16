@@ -116,6 +116,7 @@ impl DerefMut for Window {
 pub enum WindowMode {
     Windowed,
     Fullscreen,
+    FullscreenActual,
 }
 
 pub type Events = GlfwReceiver<(f64, WindowEvent)>;

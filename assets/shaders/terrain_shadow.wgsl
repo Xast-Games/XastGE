@@ -5,7 +5,7 @@ struct Caster {
 
 @group(0) @binding(0) var<uniform> light: Light;
 
-var<push_constant> caster: Caster;
+var<immediate> caster: Caster;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,

@@ -1,13 +1,19 @@
+use std::sync::Arc;
+
 use flecs_ecs::macros::Component;
+use parking_lot::Mutex;
 use wgpu::Color;
+use wgpu_profiler::GpuProfiler;
 
 use super::*;
 use super::pass::*;
+use crate::profile;
 
 /// Represents a drawing context used for issuing draw commands.
-#[derive(Debug, Component)]
+#[derive(Component)]
 pub struct DrawContext {
-    pub(super) encoder: wgpu::CommandEncoder,
+    pub(super) encoder:  wgpu::CommandEncoder,
+    pub(super) profiler: Option<Arc<Mutex<GpuProfiler>>>,
 }
 
 impl DrawContext {
@@ -39,10 +45,15 @@ impl DrawContext {
     /// Begins a new compute pass with the specified canvas and depth texture
     /// for initializing compute process.
     pub fn compute_pass(&mut self) -> ComputePass<'_> {
-        let pass = self.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Compute pass"),
-            timestamp_writes: None,
+        let label = profile::system_name().unwrap_or_else(|| "Compute pass".to_owned());
+        let query = self.profiler.as_ref().map(|profiler| profiler.lock().begin_pass_query(label.as_str(), &mut self.encoder));
+        let mut pass = self.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(&label),
+            timestamp_writes: query.as_ref().and_then(|query| query.compute_pass_timestamp_writes()),
         });
+        if let (Some(profiler), Some(query)) = (&self.profiler, query) {
+            profiler.lock().end_query(&mut pass, query);
+        }
 
         ComputePass { pass }
     }
@@ -94,10 +105,31 @@ impl DrawContext {
         );
     }
 
+    pub fn submit(&mut self, render_device: &RenderDevice) {
+        let fresh = render_device.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = std::mem::replace(&mut self.encoder, fresh);
+        if let Some(profiler) = &self.profiler {
+            profiler.lock().resolve_queries(&mut encoder);
+        }
+        let _zone = tracy_client::span!("Submit");
+        render_device.queue.submit(std::iter::once(encoder.finish()));
+    }
+
     /// Applies the drawing commands and presents the canvas.
-    pub fn apply(self, canvas: Canvas, render_device: &RenderDevice) {        
-        render_device.queue.submit(std::iter::once(self.encoder.finish()));
-        canvas.texture.present();
+    pub fn apply(mut self, canvas: Canvas, render_device: &RenderDevice) {
+        self.submit(render_device);
+        {
+            let _zone = tracy_client::span!("Present");
+            render_device.queue.present(canvas.texture);
+        }
+        if let Some(profiler) = &self.profiler {
+            let mut profiler = profiler.lock();
+            if let Err(e) = profiler.end_frame() {
+                log::warn!("GPU profiler frame: {e}");
+            }
+            let _ = render_device.device.poll(wgpu::PollType::Poll);
+            while profiler.process_finished_frame(render_device.queue.get_timestamp_period()).is_some() {}
+        }
     }
 
     fn begin<'a>(
@@ -107,8 +139,10 @@ impl DrawContext {
         ops: Operations<Color>,
         depth_load: wgpu::LoadOp<f32>,
     ) -> RenderPass<'a> {
-        let pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Render pass"),
+        let label = profile::system_name().unwrap_or_else(|| "Render pass".to_owned());
+        let query = self.profiler.as_ref().map(|profiler| profiler.lock().begin_pass_query(label.as_str(), &mut self.encoder));
+        let mut pass = self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(&label),
             color_attachments: &canvases
                 .iter()
                 .map(|canvas| {
@@ -129,8 +163,12 @@ impl DrawContext {
                 stencil_ops: None,
             }),
             occlusion_query_set: None,
-            timestamp_writes: None,
+            timestamp_writes: query.as_ref().and_then(|query| query.render_pass_timestamp_writes()),
+            multiview_mask: None,
         });
+        if let (Some(profiler), Some(query)) = (&self.profiler, query) {
+            profiler.lock().end_query(&mut pass, query);
+        }
 
         RenderPass { pass }
     }

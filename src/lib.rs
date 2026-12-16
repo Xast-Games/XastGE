@@ -14,6 +14,7 @@ pub mod plugin;
 pub mod light;
 pub mod math;
 pub mod mesh;
+pub mod profile;
 pub mod time;
 #[cfg(feature = "gamepad")]
 pub mod gamepad;

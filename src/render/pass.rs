@@ -28,7 +28,7 @@ impl<'a> ComputePass<'a> {
         }
 
         if let Some(instance_data) = descriptor.instance_data {
-            self.pass.set_push_constants(
+            self.pass.set_immediates(
                 0,
                 bytemuck::cast_slice(&[instance_data.uniform_data()]),
             );
@@ -66,12 +66,8 @@ impl<'a> RenderPass<'a> {
         self.pass.set_bind_group(index, &resource.bind_group, &[]);
     }
 
-    pub fn set_push_constants<T: Pod>(&mut self, data: &T) {
-        self.pass.set_push_constants(
-            wgpu::ShaderStages::VERTEX_FRAGMENT,
-            0,
-            bytemuck::bytes_of(data),
-        );
+    pub fn set_immediates<T: Pod>(&mut self, data: &T) {
+        self.pass.set_immediates(0, bytemuck::bytes_of(data));
     }
 
     /// Must lie within the render target.
@@ -140,8 +136,7 @@ impl<'a> RenderPass<'a> {
         }
 
         if let Some(instance_data) = descriptor.instance_data {
-            self.pass.set_push_constants(
-                wgpu::ShaderStages::VERTEX_FRAGMENT,
+            self.pass.set_immediates(
                 0,
                 bytemuck::cast_slice(&[instance_data.uniform_data()]),
             );

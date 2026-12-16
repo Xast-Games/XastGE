@@ -69,7 +69,7 @@ pub struct TextureDescriptor {
     pub view_dimension: TextureViewDimension,
     pub address_mode_u: wgpu::AddressMode,
     pub address_mode_v: wgpu::AddressMode,
-    pub mipmap_filter: wgpu::FilterMode,
+    pub mipmap_filter: wgpu::MipmapFilterMode,
     pub anisotropy: u16,
     /// A human-readable label for debugging purposes. Displayed, when
     /// error affiliated with the texture occures
@@ -90,7 +90,7 @@ impl Default for TextureDescriptor {
             mip_level_count: 1,
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             anisotropy: 1,
             label: "Unnamed Texture".to_string(),
         }

@@ -177,7 +177,7 @@ mod draw {
                 if matches!(M::load_op(), LoadOp::Load) && !drawables.is_true() {
                     return;
                 }
-                let (device, _, ctx) = slot.parts_mut();
+                let (device, ctx) = slot.parts_mut();
                 let canvases: &[&dyn RenderSurface] = &[device.scene_texture()];
                 let mut pass = ctx.render_pass(canvases, device.depth_texture(), Operations {
                     load:  M::load_op(),
@@ -236,7 +236,7 @@ mod draw {
                 if !drawables.is_true() {
                     return;
                 }
-                let (device, _, ctx) = slot.parts_mut();
+                let (device, ctx) = slot.parts_mut();
                 let behind = refraction.capture(device, ctx);
                 let canvases: &[&dyn RenderSurface] = &[device.scene_texture()];
                 let mut pass = ctx.render_pass(canvases, device.depth_texture(), Operations {
@@ -280,7 +280,7 @@ mod draw {
                 if !drawables.is_true() {
                     return;
                 }
-                let (device, _, ctx) = slot.parts_mut();
+                let (device, ctx) = slot.parts_mut();
                 let no_color: &[&dyn RenderSurface] = &[];
                 let mut pass = ctx.render_pass(no_color, device.depth_texture(), Operations {
                     load:  LoadOp::Load,

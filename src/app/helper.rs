@@ -32,9 +32,12 @@ pub fn game_loop<G>(
     );
 
     while !game_loop.window.as_ref().expect("window is checked out only within update/render").should_close() {
-        glfw.poll_events();
-        for (_, event) in glfw::flush_messages(&events) {
-            handler(&mut game_loop, &event);
+        {
+            let _zone = tracy_client::span!("Events");
+            glfw.poll_events();
+            for (_, event) in glfw::flush_messages(&events) {
+                handler(&mut game_loop, &event);
+            }
         }
 
         if !game_loop.next_frame(&mut update, &mut render) {

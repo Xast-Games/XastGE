@@ -40,7 +40,7 @@ const MAX_SLOPE: f32 = 4.0;
 @group(3) @binding(0) var shadow_maps: texture_depth_2d_array;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
 
-var<push_constant> instance: Instance;
+var<immediate> instance: Instance;
 
 fn cascade_position(cascade: u32, world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let c = light.cascades[cascade];

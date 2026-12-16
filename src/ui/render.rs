@@ -208,7 +208,9 @@ pub(crate) fn register(world: &World) {
                 return;
             };
 
-            let (device, canvas, ctx) = slot.parts_mut();
+            let Some((device, canvas, ctx)) = slot.screen_parts_mut() else {
+                return;
+            };
 
             let mut order = Vec::new();
             trees.each_entity(|e, tree| {
@@ -267,7 +269,7 @@ pub(crate) fn register(world: &World) {
             });
 
             pass.set_pipeline(&state.pipeline);
-            pass.set_push_constants(&viewport);
+            pass.set_immediates(&viewport);
 
             for (_, id, batches) in order {
                 if let Some(buffers) = state.trees.get(&id) {

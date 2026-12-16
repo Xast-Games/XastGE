@@ -73,17 +73,14 @@ impl Pipeline {
             bind_group_layouts: &descriptor.bindings
                 .to_vec()
                 .iter()
-                .map(|b| &b.bind_group_layout)
+                .map(|b| Some(&b.bind_group_layout))
                 .collect::<Vec<_>>(),
-            push_constant_ranges: &[wgpu::PushConstantRange {
-                stages: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                range: 0..128,
-            }],
+            immediate_size: 128,
         });
 
         let buffers = descriptor.vertex_layout
             .as_ref()
-            .map_or(Vec::new(), |l| vec![l.clone()]);
+            .map_or(Vec::new(), |l| vec![Some(l.clone())]);
 
         let targets = descriptor.surface_formats
             .iter()
@@ -120,8 +117,8 @@ impl Pipeline {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: descriptor.depth_write_enabled,
-                depth_compare: descriptor.depth_compare,
+                depth_write_enabled: Some(descriptor.depth_write_enabled),
+                depth_compare: Some(descriptor.depth_compare),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -130,7 +127,7 @@ impl Pipeline {
                 mask: !0, 
                 alpha_to_coverage_enabled: false, 
             },
-            multiview: None, 
+            multiview_mask: None,
             cache: None,
         });
 
@@ -149,12 +146,9 @@ impl Pipeline {
             bind_group_layouts: &descriptor.bindings
                 .to_vec()
                 .iter()
-                .map(|b| &b.bind_group_layout)
+                .map(|b| Some(&b.bind_group_layout))
                 .collect::<Vec<_>>(),
-            push_constant_ranges: &[wgpu::PushConstantRange {
-                stages: wgpu::ShaderStages::COMPUTE,
-                range: 0..128,
-            }],
+            immediate_size: 128,
         });
 
         let pipeline = render_device.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

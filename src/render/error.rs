@@ -1,5 +1,5 @@
 use thiserror::Error;
-use wgpu::{CreateSurfaceError, RequestAdapterError, RequestDeviceError, SurfaceError};
+use wgpu::{CreateSurfaceError, RequestAdapterError, RequestDeviceError};
 
 #[derive(Debug, Error)]
 pub enum RenderError {
@@ -7,8 +7,12 @@ pub enum RenderError {
     Lost,
     #[error("There is no more memory left to allocate a new frame")]
     OutOfMemory,
-    #[error("Error acquiring current texture: {0}")]
-    SurfaceError(#[from] SurfaceError),
+    #[error("The surface is outdated and needs to be reconfigured")]
+    Outdated,
+    #[error("The surface has no texture for this frame")]
+    Unavailable,
+    #[error("Acquiring the surface texture raised a validation error")]
+    Validation,
     #[error("Cannot create surface: {0}")]
     CreateSurface(#[from] CreateSurfaceError),
     #[error("Cannot request adapter: {0}")]

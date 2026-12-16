@@ -4,7 +4,7 @@
 // Camera
 @group(1) @binding(0) var<uniform> cam_uniform: CameraUniform;
 
-var<push_constant> transform: mat4x4<f32>;
+var<immediate> transform: mat4x4<f32>;
 
 struct CameraUniform {
     position: vec3<f32>,

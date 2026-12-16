@@ -6,7 +6,7 @@ struct Params {
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
 
-var<push_constant> params: Params;
+var<immediate> params: Params;
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {

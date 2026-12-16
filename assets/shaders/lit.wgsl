@@ -11,7 +11,11 @@ struct Params {
 }
 
 const OCCLUSION_FLOOR: f32 = 0.2;
-const PARALLAX_STEPS: u32 = 24u;
+const PARALLAX_MAX_STEPS: f32 = 16.0;
+const PARALLAX_MIN_STEPS: f32 = 4.0;
+const PARALLAX_PIXELS_PER_STEP: f32 = 2.0;
+const PARALLAX_REFINE_STEPS: u32 = 4u;
+const PARALLAX_FADE_PIXELS: vec2<f32> = vec2<f32>(1.0, 4.0);
 const PARALLAX_GRAZE: f32 = 0.15;
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -134,28 +138,57 @@ fn uv_frame(gradients: Gradients) -> Frame {
     return Frame(gradients.u * scale, -gradients.v * scale);
 }
 
+fn height_gap(uv: vec2<f32>, reach: vec2<f32>, layer: f32, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> f32 {
+    return layer - (1.0 - textureSampleGrad(height_tex, height_sampler, uv - reach * layer, uv_dx, uv_dy).r);
+}
+
 fn parallax(uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>, gradients: Gradients, n: vec3<f32>, v: vec3<f32>) -> vec2<f32> {
     let facing = dot(v, n);
     let slide = (v - n * facing) / max(facing, PARALLAX_GRAZE) * params.depth;
-    let reach = vec2<f32>(dot(gradients.u, slide), dot(gradients.v, slide));
-    let stride = 1.0 / f32(PARALLAX_STEPS);
-
-    var found = uv - reach;
-    var hit = false;
-    var before_uv = uv;
-    var before_gap = -1.0;
-    for (var i = 0u; i <= PARALLAX_STEPS; i = i + 1u) {
-        let layer = f32(i) * stride;
-        let at = uv - reach * layer;
-        let gap = layer - (1.0 - textureSampleGrad(height_tex, height_sampler, at, uv_dx, uv_dy).r);
-        if !hit && gap >= 0.0 {
-            found = mix(at, before_uv, gap / max(gap - before_gap, 1e-5));
-            hit = true;
-        }
-        before_uv = at;
-        before_gap = gap;
+    let full_reach = vec2<f32>(dot(gradients.u, slide), dot(gradients.v, slide));
+    let footprint = max(max(length(uv_dx), length(uv_dy)), 1e-8);
+    let pixels = length(full_reach) / footprint;
+    if pixels <= PARALLAX_FADE_PIXELS.x {
+        return uv;
     }
-    return found;
+    let reach = full_reach * smoothstep(PARALLAX_FADE_PIXELS.x, PARALLAX_FADE_PIXELS.y, pixels);
+    let steps = u32(clamp(ceil(pixels / PARALLAX_PIXELS_PER_STEP), PARALLAX_MIN_STEPS, PARALLAX_MAX_STEPS));
+    let stride = 1.0 / f32(steps);
+
+    var below = 0.0;
+    var below_gap = -1.0;
+    var above = 1.0;
+    var above_gap = 0.0;
+    var hit = false;
+    for (var i = 0u; i <= steps; i = i + 1u) {
+        let layer = f32(i) * stride;
+        let gap = height_gap(uv, reach, layer, uv_dx, uv_dy);
+        if gap >= 0.0 {
+            above = layer;
+            above_gap = gap;
+            hit = true;
+            break;
+        }
+        below = layer;
+        below_gap = gap;
+    }
+    if !hit {
+        return uv - reach;
+    }
+
+    for (var i = 0u; i < PARALLAX_REFINE_STEPS; i = i + 1u) {
+        let layer = (below + above) * 0.5;
+        let gap = height_gap(uv, reach, layer, uv_dx, uv_dy);
+        if gap >= 0.0 {
+            above = layer;
+            above_gap = gap;
+        } else {
+            below = layer;
+            below_gap = gap;
+        }
+    }
+    let layer = mix(above, below, above_gap / max(above_gap - below_gap, 1e-5));
+    return uv - reach * layer;
 }
 
 struct Mapping {

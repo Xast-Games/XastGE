@@ -100,20 +100,38 @@ pub struct RenderSlot {
 }
 
 impl RenderSlot {
-    pub fn parts(&self) -> (&RenderDevice, &Canvas, &DrawContext) {
+    pub fn parts(&self) -> (&RenderDevice, &DrawContext) {
         (
             self.render_device.as_ref().expect("RenderDevice is only available while the Setup or Render pipeline runs"),
-            self.canvas.as_ref().expect("Canvas is only available while the Render pipeline runs"),
             self.draw_context.as_ref().expect("DrawContext is only available while the Render pipeline runs"),
         )
     }
 
-    pub fn parts_mut(&mut self) -> (&mut RenderDevice, &mut Canvas, &mut DrawContext) {
+    pub fn parts_mut(&mut self) -> (&mut RenderDevice, &mut DrawContext) {
         (
             self.render_device.as_mut().expect("RenderDevice is only available while the Setup or Render pipeline runs"),
-            self.canvas.as_mut().expect("Canvas is only available while the Render pipeline runs"),
             self.draw_context.as_mut().expect("DrawContext is only available while the Render pipeline runs"),
         )
+    }
+
+    pub fn screen_parts_mut(&mut self) -> Option<(&mut RenderDevice, &mut Canvas, &mut DrawContext)> {
+        self.acquire_canvas();
+        zip3(self.render_device.as_mut(), self.canvas.as_mut(), self.draw_context.as_mut())
+    }
+
+    fn acquire_canvas(&mut self) {
+        if self.canvas.is_some() {
+            return;
+        }
+        let (Some(device), Some(ctx)) = (self.render_device.as_ref(), self.draw_context.as_mut()) else {
+            return;
+        };
+        ctx.submit(device);
+        let _zone = tracy_client::span!("Acquire canvas");
+        match device.canvas() {
+            Ok(canvas) => self.canvas = Some(canvas),
+            Err(e) => log::error!("Cannot acquire canvas: {e}"),
+        }
     }
 
     #[inline]
@@ -124,16 +142,6 @@ impl RenderSlot {
     #[inline]
     pub fn device_mut(&mut self) -> &mut RenderDevice {
         self.render_device.as_mut().expect("RenderDevice is only available while the Setup or Render pipeline runs")
-    }
-
-    #[inline]
-    pub fn canvas(&self) -> &Canvas {
-        self.canvas.as_ref().expect("Canvas is only available while the Render pipeline runs")
-    }
-
-    #[inline]
-    pub fn canvas_mut(&mut self) -> &mut Canvas {
-        self.canvas.as_mut().expect("Canvas is only available while the Render pipeline runs")
     }
 
     #[inline]
@@ -182,6 +190,7 @@ impl XastGE {
         let mut glfw = glfw::init(glfw::fail_on_errors)?;
         glfw.window_hint(glfw::WindowHint::ClientApi(glfw::ClientApiHint::NoApi));
 
+        crate::profile::start();
         let world = World::new();
         let pipelines = EcsPipelines::new(&world);
         world.import::<TransformModule>();
@@ -215,13 +224,21 @@ impl XastGE {
         world.set(ClearColor::default());
 
         let (mut window, events) = glfw.with_primary_monitor(|glfw, m| {
+            let desktop = m.as_deref().and_then(|m| m.get_video_mode());
+            let (width, height) = match (&desc.mode, desktop) {
+                (WindowMode::FullscreenActual, Some(mode)) => {
+                    glfw.window_hint(glfw::WindowHint::RefreshRate(Some(mode.refresh_rate)));
+                    (mode.width, mode.height)
+                }
+                _ => (desc.width, desc.height),
+            };
             glfw.create_window(
-                desc.width,
-                desc.height,
+                width,
+                height,
                 desc.title,
                 match desc.mode {
                     WindowMode::Windowed => glfw::WindowMode::Windowed,
-                    WindowMode::Fullscreen => m.map_or(
+                    WindowMode::Fullscreen | WindowMode::FullscreenActual => m.map_or(
                         glfw::WindowMode::Windowed,
                         |m| glfw::WindowMode::FullScreen(m),
                     ),
@@ -294,6 +311,7 @@ impl XastGE {
             240, 0.1,
             GameLoopCallbacks {
                 update: |g| {
+                    let _zone = tracy_client::span!("Update");
                     let dt = g.fixed_time_step() as f32;
 
                     let window = g.window.take().expect("window is missing outside the Update pipeline");
@@ -318,44 +336,58 @@ impl XastGE {
                         .expect("RenderDevice is missing outside the Render pipeline");
 
                     let mut draw_ctx = device.draw_ctx();
-                    let canvas = match device.canvas() {
-                        Ok(val) => Some(val),
-                        Err(e) => {
-                            log::error!("Cannot acquire canvas: {e}");
-                            None
-                        }
-                    };
-
-                    if canvas.is_some() {
-                        let clear = g.game.world.get::<&ClearColor>(|c| c.0);
-                        draw_ctx.clear(device.scene_texture(), device.depth_texture(), clear);
-                        draw_ctx.clear(device.velocity_texture(), device.depth_texture(), GpuColor::TRANSPARENT);
-                    }
+                    let clear = g.game.world.get::<&ClearColor>(|c| c.0);
+                    draw_ctx.clear(device.scene_texture(), device.depth_texture(), clear);
+                    draw_ctx.clear(device.velocity_texture(), device.depth_texture(), GpuColor::TRANSPARENT);
 
                     g.game.world.set(RenderSlot {
                         render_device: Some(device),
-                        draw_context: Some(draw_ctx),
-                        canvas,
+                        draw_context:  Some(draw_ctx),
+                        canvas:        None,
                     });
 
-                    g.game.world.run_pipeline_time(g.game.pipelines.shadow_pipeline, 0.0);
-                    g.game.world.run_pipeline_time(g.game.pipelines.depth_pipeline, 0.0);
-                    g.game.world.run_pipeline_time(g.game.pipelines.render_pipeline, 0.0);
-                    // RenderSlot is still fully populated (device + canvas + draw_context) here.
-                    plugin::run_phase(&g.game.world, XastPhase::Render, 0.0);
-                    g.game.world.run_pipeline_time(g.game.pipelines.translucent_pipeline, 0.0);
-                    g.game.world.run_pipeline_time(g.game.pipelines.post_process_pipeline, 0.0);
-                    g.game.world.run_pipeline_time(g.game.pipelines.overlay_pipeline, 0.0);
+                    {
+                        let _zone = tracy_client::span!("Shadows");
+                        g.game.world.run_pipeline_time(g.game.pipelines.shadow_pipeline, 0.0);
+                    }
+                    {
+                        let _zone = tracy_client::span!("Depth");
+                        g.game.world.run_pipeline_time(g.game.pipelines.depth_pipeline, 0.0);
+                    }
+                    {
+                        let _zone = tracy_client::span!("Opaque");
+                        g.game.world.run_pipeline_time(g.game.pipelines.render_pipeline, 0.0);
+                    }
+                    {
+                        let _zone = tracy_client::span!("Plugins");
+                        plugin::run_phase(&g.game.world, XastPhase::Render, 0.0);
+                    }
+                    {
+                        let _zone = tracy_client::span!("Translucent");
+                        g.game.world.run_pipeline_time(g.game.pipelines.translucent_pipeline, 0.0);
+                    }
+                    {
+                        let _zone = tracy_client::span!("Post process");
+                        g.game.world.run_pipeline_time(g.game.pipelines.post_process_pipeline, 0.0);
+                    }
+                    {
+                        let _zone = tracy_client::span!("Overlay");
+                        g.game.world.run_pipeline_time(g.game.pipelines.overlay_pipeline, 0.0);
+                    }
 
                     let (device, draw_ctx, canvas) = g.game.world
-                        .get::<&mut RenderSlot>(|slot| zip3(
-                            slot.render_device.take(),
-                            slot.draw_context.take(),
-                            slot.canvas.take(),
-                        ))
+                        .get::<&mut RenderSlot>(|slot| {
+                            slot.acquire_canvas();
+                            zip3(
+                                slot.render_device.take(),
+                                slot.draw_context.take(),
+                                slot.canvas.take(),
+                            )
+                        })
                         .expect("Render pipeline must not clear the RenderSlot singleton");
 
                     draw_ctx.apply(canvas, &device);
+                    tracy_client::frame_mark();
 
                     g.game.render_device = Some(device);
 

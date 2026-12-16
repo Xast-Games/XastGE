@@ -250,7 +250,7 @@ impl Module for LightmapModule {
         )>("Bake lightmap")
             .kind(RenderPostProcess)
             .each(move |(slot, registry, lighting, lightmapper)| {
-                let (device, _, ctx) = slot.parts_mut();
+                let (device, ctx) = slot.parts_mut();
 
                 let mut paths = Vec::new();
                 roots.each(|root| paths.push(root.path.clone()));

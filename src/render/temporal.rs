@@ -339,7 +339,7 @@ mod module {
                         temporal.forget();
                         return;
                     }
-                    let (device, _, ctx) = slot.parts_mut();
+                    let (device, ctx) = slot.parts_mut();
                     temporal.resolve(device, registry, ctx, view);
                 });
 
@@ -383,7 +383,7 @@ mod module {
                 let Some(layout) = M::vertex_layout() else {
                     return;
                 };
-                let (device, _, ctx) = slot.parts_mut();
+                let (device, ctx) = slot.parts_mut();
                 let pipeline = pipeline.get_or_insert_with(|| {
                     temporal.motion_pipeline(device, layout, M::front_face(), M::cull_mode(), M::topology())
                 });
@@ -403,7 +403,7 @@ mod module {
                     let Some(indices) = mesh.index_buffer().and_then(|handle| registry.get_buffer(handle)) else {
                         return;
                     };
-                    pass.set_push_constants(&MotionInstance {
+                    pass.set_immediates(&MotionInstance {
                         transform: transform.matrix(),
                         previous:  previous.map_or(transform.matrix(), |previous| previous.matrix),
                     });

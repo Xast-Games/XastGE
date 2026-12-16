@@ -1,7 +1,11 @@
+use std::sync::Arc;
+
 use bytemuck::Pod;
 use flecs_ecs::macros::Component;
 use glam::{IVec2, UVec2};
 use glfw::Window;
+use parking_lot::Mutex;
+use wgpu_profiler::GpuProfiler;
 
 use crate::{error::GameError, render::{buffer::{BufferHandle, BufferStorage}, draw_context::DrawContext, error::RenderError, pipeline::{Pipeline}, shader_resource::{ShaderResource}, texture::{Texture, TextureDescriptor}}};
 
@@ -32,6 +36,7 @@ pub mod types {
         BufferBindingType,
         AddressMode,
         FilterMode,
+        MipmapFilterMode,
         TextureDimension,
         TextureViewDimension,
         TextureUsages,
@@ -89,6 +94,7 @@ pub struct RenderDevice {
     depth_texture: Option<Texture>,
     scene_texture: Option<Texture>,
     velocity_texture: Option<Texture>,
+    profiler: Option<Arc<Mutex<GpuProfiler>>>,
 }
 
 impl RenderDevice {
@@ -97,12 +103,12 @@ impl RenderDevice {
 
         let instance_descriptor = wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN, 
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         };
-        let instance = wgpu::Instance::new(&instance_descriptor);
+        let instance = wgpu::Instance::new(instance_descriptor);
         
         let surface = unsafe {
-            let target = wgpu::SurfaceTargetUnsafe::from_window(&window)
+            let target = wgpu::SurfaceTargetUnsafe::from_display_and_window(window, window)
                 .map_err(|e| RenderError::HandleError(e.to_string()))?;
             instance.create_surface_unsafe(target)
                 .map_err(RenderError::from)?
@@ -112,15 +118,21 @@ impl RenderDevice {
             power_preference: wgpu::PowerPreference::default(),
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
         };
         
         let adapter = instance.request_adapter(&adapter_descriptor).await
             .map_err(RenderError::from)?;
 
+        let timers = if cfg!(feature = "profile") {
+            adapter.features() & GPU_TIMERS
+        } else {
+            wgpu::Features::empty()
+        };
         let device_descriptor = wgpu::DeviceDescriptor {
-            required_features: wgpu::Features::PUSH_CONSTANTS,
+            required_features: wgpu::Features::IMMEDIATES | timers,
             required_limits: wgpu::Limits {
-                max_push_constant_size: 128,
+                max_immediate_size: 128,
                 max_bind_groups: adapter.limits().max_bind_groups,
                 ..Default::default()
             },
@@ -137,18 +149,22 @@ impl RenderDevice {
             .copied()
             .find(|f | f.is_srgb())
             .unwrap_or(surface_capabilities.formats[0]);
+        log::info!("Present modes {:?}", surface_capabilities.present_modes);
 
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
             width: size.x,
             height: size.y,
-            present_mode: surface_capabilities.present_modes[0],
+            present_mode: wgpu::PresentMode::AutoVsync,
             alpha_mode: surface_capabilities.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2
         };
         surface.configure(&device, &config);
+
+        let profiler = gpu_profiler(&device, &queue).map(|profiler| Arc::new(Mutex::new(profiler)));
 
         let mut render_device = RenderDevice { 
             surface, 
@@ -159,6 +175,7 @@ impl RenderDevice {
             depth_texture: None,
             scene_texture: None,
             velocity_texture: None,
+            profiler,
         };
 
         render_device.depth_texture = Some(Texture::new(
@@ -185,7 +202,13 @@ impl RenderDevice {
 
      /// Retrieves the current canvas for drawing.
     pub fn canvas(&self) -> Result<Canvas, RenderError> {
-        let texture = self.surface.get_current_texture()?;
+        let texture = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Err(RenderError::Unavailable),
+            wgpu::CurrentSurfaceTexture::Outdated => return Err(RenderError::Outdated),
+            wgpu::CurrentSurfaceTexture::Lost => return Err(RenderError::Lost),
+            wgpu::CurrentSurfaceTexture::Validation => return Err(RenderError::Validation),
+        };
         let view = texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         Ok(Canvas { texture, view })
@@ -194,7 +217,8 @@ impl RenderDevice {
     /// Creates a new drawing context for issuing draw commands.
     pub fn draw_ctx(&self) -> DrawContext {
         DrawContext {
-            encoder: self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
+            encoder:  self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
+            profiler: self.profiler.clone(),
         }
     }
 
@@ -244,6 +268,25 @@ impl RenderDevice {
     pub fn surface_format(&self) -> TextureFormat {
         self.config.format
     }
+}
+
+const GPU_TIMERS: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY
+    .union(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+
+#[cfg(feature = "profile")]
+fn gpu_profiler(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<GpuProfiler> {
+    if !device.features().contains(GPU_TIMERS) {
+        log::warn!("The GPU has no timestamp queries, Tracy gets no GPU zones");
+        return None;
+    }
+    GpuProfiler::new_with_tracy_client(Default::default(), wgpu::Backend::Vulkan, device, queue)
+        .inspect_err(|e| log::warn!("Tracy gets no GPU zones: {e}"))
+        .ok()
+}
+
+#[cfg(not(feature = "profile"))]
+fn gpu_profiler(_device: &wgpu::Device, _queue: &wgpu::Queue) -> Option<GpuProfiler> {
+    None
 }
 
 fn scene_descriptor(size: UVec2) -> TextureDescriptor {

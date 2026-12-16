@@ -5,7 +5,7 @@ struct Push {
     viewport: vec2<f32>,
 }
 
-var<push_constant> push: Push;
+var<immediate> push: Push;
 
 const MODE_GLYPH: u32 = 1u;
 

@@ -120,7 +120,9 @@ mod module {
             world.system_named::<(&mut RenderSlot, &Tonemap, &MainView)>("Tonemap the frame")
                 .kind(RenderPostProcess)
                 .each(|(slot, tonemap, view)| {
-                    let (device, canvas, ctx) = slot.parts_mut();
+                    let Some((device, canvas, ctx)) = slot.screen_parts_mut() else {
+                        return;
+                    };
                     let params = TonemapParams::new(view.exposure, device.surface_format());
                     let scene = tonemap.scene_resource(device, device.scene_texture());
                     let canvases: &[&dyn RenderSurface] = &[canvas];
@@ -130,7 +132,7 @@ mod module {
                     });
                     pass.set_pipeline(tonemap.pipeline());
                     pass.set_shader_resource(0, &scene);
-                    pass.set_push_constants(&params);
+                    pass.set_immediates(&params);
                     pass.draw_vertices(0..3);
                 });
         }

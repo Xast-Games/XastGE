@@ -268,7 +268,7 @@ mod module {
             )>("Draw sky")
                 .kind(Render)
                 .each(move |(slot, registry, lighting, atmosphere, view)| {
-                    let (device, _, ctx) = slot.parts_mut();
+                    let (device, ctx) = slot.parts_mut();
                     let sky = sky.get_or_insert_with(|| Sky::new(device, registry, lighting));
                     sky.write(device, registry, &AtmosphereUniform::new(atmosphere, lighting.sun(), view));
                     sky.bake(ctx);

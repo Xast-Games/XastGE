@@ -11,7 +11,7 @@ struct MotionInstance {
 
 @group(0) @binding(0) var<uniform> view: MotionView;
 
-var<push_constant> instance: MotionInstance;
+var<immediate> instance: MotionInstance;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,

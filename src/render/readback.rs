@@ -87,8 +87,12 @@ impl Readback {
                     return None;
                 }
                 MAPPED => {
-                    self.bytes = Some(self.read());
+                    let bytes = self.read();
                     self.buffer.unmap();
+                    match bytes {
+                        Ok(bytes) => self.bytes = Some(bytes),
+                        Err(e) => return Some(Err(format!("GPU readback failed: {e}"))),
+                    }
                 }
                 _ => return Some(Err("GPU readback failed".to_owned())),
             }
@@ -96,13 +100,13 @@ impl Readback {
         self.bytes.as_deref().map(Ok)
     }
 
-    fn read(&self) -> Vec<u8> {
-        let view = self.buffer.get_mapped_range(..);
+    fn read(&self) -> Result<Vec<u8>, wgpu::MapRangeError> {
+        let view = self.buffer.get_mapped_range(..)?;
         let mut bytes = Vec::with_capacity((self.rows.packed * self.rows.count) as usize);
         for row in view.chunks(self.rows.padded as usize).take(self.rows.count as usize) {
             bytes.extend_from_slice(&row[..self.rows.packed as usize]);
         }
-        bytes
+        Ok(bytes)
     }
 
     fn new(buffer: wgpu::Buffer, rows: Rows) -> Readback {
